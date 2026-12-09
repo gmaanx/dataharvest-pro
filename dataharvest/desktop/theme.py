@@ -157,8 +157,8 @@ def build_app_stylesheet() -> str:
         border: none;
         border-bottom: 1px solid {BORDER_SUBTLE};
     }}
-    QScrollArea {{
-        background: transparent;
+    QScrollArea, QStackedWidget {{
+        background-color: {BG_WINDOW};
         border: none;
     }}
     QScrollBar:vertical {{

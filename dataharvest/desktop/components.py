@@ -533,11 +533,17 @@ class CenteredStage(QScrollArea):
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setObjectName("CenteredStageScroll")
+        self.setStyleSheet(f"QScrollArea#CenteredStageScroll {{ background-color: {theme.BG_WINDOW}; border: none; }}")
+        self.viewport().setObjectName("CenteredStageViewport")
+        self.viewport().setStyleSheet(f"QWidget#CenteredStageViewport {{ background-color: {theme.BG_WINDOW}; }}")
 
         outer = QWidget()
-        outer_layout = QHBoxLayout(outer)
-        outer_layout.setContentsMargins(32, 26, 32, 36)
-        outer_layout.addStretch(1)
+        outer.setObjectName("CenteredStageOuter")
+        outer.setStyleSheet(f"QWidget#CenteredStageOuter {{ background-color: {theme.BG_WINDOW}; }}")
+        self._outer_layout = QHBoxLayout(outer)
+        self._outer_layout.setContentsMargins(32, 26, 32, 36)
+        self._outer_layout.addStretch(1)
 
         self.column = QWidget()
         self.column.setMaximumWidth(max_width)
@@ -546,6 +552,25 @@ class CenteredStage(QScrollArea):
         self.column_layout.setContentsMargins(0, 0, 0, 0)
         self.column_layout.setSpacing(16)
 
-        outer_layout.addWidget(self.column, 10)
-        outer_layout.addStretch(1)
+        self._outer_layout.addWidget(self.column, 10)
+        self._outer_layout.addStretch(1)
         self.setWidget(outer)
+
+        self._slide_anim = QVariantAnimation(self)
+        self._slide_anim.setDuration(150)
+        self._slide_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._slide_anim.valueChanged.connect(self._on_slide_step)
+
+    def _on_slide_step(self, top_margin: int | float) -> None:
+        self._outer_layout.setContentsMargins(32, int(round(float(top_margin))), 32, 36)
+
+    def play_entrance_transition(self, animate: bool = True) -> None:
+        self.verticalScrollBar().setValue(0)
+        self._slide_anim.stop()
+        if not animate:
+            self._outer_layout.setContentsMargins(32, 26, 32, 36)
+            return
+        self._outer_layout.setContentsMargins(32, 36, 32, 36)
+        self._slide_anim.setStartValue(36)
+        self._slide_anim.setEndValue(26)
+        self._slide_anim.start()

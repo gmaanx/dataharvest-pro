@@ -7,11 +7,10 @@ import os
 import uuid
 from typing import Any
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QCloseEvent, QFont
 from PySide6.QtWidgets import (
     QDialog,
-    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -195,13 +194,8 @@ class MainWindow(QMainWindow):
         for widget in self._screens.values():
             self.stack.addWidget(widget)
 
-        self._fade_effect = QGraphicsOpacityEffect(self.stack)
-        self.stack.setGraphicsEffect(self._fade_effect)
-        self._fade_effect.setOpacity(1.0)
-        self._fade_anim = QPropertyAnimation(self._fade_effect, b"opacity", self)
-        self._fade_anim.setDuration(165)
-        self._fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-
+        self.stack.setObjectName("MainScreenStack")
+        self.stack.setStyleSheet(f"QStackedWidget#MainScreenStack {{ background-color: {theme.BG_WINDOW}; }}")
         self.vm.screen_changed.connect(self.navigate_to)
         self.navigate_to("welcome", animate=False)
 
@@ -223,15 +217,10 @@ class MainWindow(QMainWindow):
         if hasattr(target, "refresh"):
             target.refresh()  # type: ignore[attr-defined]
         self.stack.setCurrentWidget(target)
-
-        if animate and not self.vm.reduced_motion:
-            self._fade_anim.stop()
-            self._fade_effect.setOpacity(0.55)
-            self._fade_anim.setStartValue(0.55)
-            self._fade_anim.setEndValue(1.0)
-            self._fade_anim.start()
-        else:
-            self._fade_effect.setOpacity(1.0)
+        if hasattr(target, "play_entrance_transition"):
+            target.play_entrance_transition(animate=bool(animate and not self.vm.reduced_motion))  # type: ignore[attr-defined]
+        target.update()
+        self.stack.update()
 
     def _go_back(self) -> None:
         if self._current_screen_key in {"explorer", "history", "settings"}:

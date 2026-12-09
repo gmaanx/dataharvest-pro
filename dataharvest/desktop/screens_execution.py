@@ -6,11 +6,10 @@ import os
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QUrl, Qt
+from PySide6.QtCore import QUrl, Qt
 from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QFileDialog,
-    QGraphicsOpacityEffect,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -515,12 +514,6 @@ class CompletionScreen(CenteredStage):
         self.column_layout.addLayout(nav_links)
         self.column_layout.addStretch(1)
 
-        self._opacity_effect = QGraphicsOpacityEffect(self.done_card)
-        self.done_card.setGraphicsEffect(self._opacity_effect)
-        self._fade_anim = QPropertyAnimation(self._opacity_effect, b"opacity", self)
-        self._fade_anim.setDuration(220)
-        self._fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-
     def refresh(self) -> None:
         rep = self.vm.generate_current_quality_report()
         unresolved = rep.pages_failed
@@ -552,15 +545,6 @@ class CompletionScreen(CenteredStage):
             self.primary_open_btn.setText("Open exported file")
         else:
             self.primary_open_btn.setText("Browse in Data Explorer")
-
-        if not self.vm.reduced_motion:
-            self._fade_anim.stop()
-            self._opacity_effect.setOpacity(0.35)
-            self._fade_anim.setStartValue(0.35)
-            self._fade_anim.setEndValue(1.0)
-            self._fade_anim.start()
-        else:
-            self._opacity_effect.setOpacity(1.0)
 
     def _open_primary_output(self) -> None:
         if self.vm.destination_type == "google_sheets":
