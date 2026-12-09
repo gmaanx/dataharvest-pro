@@ -13,8 +13,6 @@ from typing import Any
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from dataharvest.config import FieldRule, PaginationRule, PlatformConfig, SheetsSyncConfig, SiteConfig
-from dataharvest.mock_sites.ground_truth import GeneratedMockDataset, MockDatasetSpec, generate_ground_truth_dataset
-from dataharvest.mock_sites.server import ChaosConfig, MockWebsitesServer, build_mock_platform_config
 from dataharvest.quality import AuditSummary, QualityAnalyzer, QualityReport
 from dataharvest.queue import PersistentJobQueue
 from dataharvest.security import has_configured_google_credentials
@@ -105,10 +103,10 @@ class AppViewModel(QObject):
         self.local_sheets_emulator = LocalInMemorySheetsTransport()
 
         # Demo mode managed mock server & dataset
-        self.demo_server: MockWebsitesServer | None = None
+        self.demo_server: Any = None
         self._demo_loop: asyncio.AbstractEventLoop | None = None
         self._demo_thread: threading.Thread | None = None
-        self.demo_dataset: GeneratedMockDataset | None = None
+        self.demo_dataset: Any = None
 
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(250)
@@ -536,6 +534,16 @@ class AppViewModel(QObject):
 
     async def prepare_demo_environment(self) -> None:
         """Boot isolated 4-website synthetic demo environment on a persistent background event loop."""
+        import mimetypes
+
+        try:
+            mimetypes.init(files=[])
+        except Exception:
+            mimetypes.inited = True
+
+        from dataharvest.mock_sites.ground_truth import MockDatasetSpec, generate_ground_truth_dataset
+        from dataharvest.mock_sites.server import ChaosConfig, MockWebsitesServer, build_mock_platform_config
+
         self.stop_demo_environment()
 
         self.demo_mode = True

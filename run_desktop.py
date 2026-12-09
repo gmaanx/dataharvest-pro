@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+import mimetypes
 import multiprocessing
 import sys
+
+# Avoid slow/fragile Windows HKEY_CLASSES_ROOT registry MIME scans during startup
+try:
+    mimetypes.init(files=[])
+except Exception:
+    mimetypes.inited = True
 
 from dataharvest.desktop.app import main
 
