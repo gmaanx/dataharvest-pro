@@ -1,0 +1,35 @@
+# Virtual environment
+.venv/
+venv/
+ENV/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+
+# Databases & runtime data
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+logs/
+exports/
+benchmarks/
+
+# Packaging outputs (large compiled binaries)
+build/
+dist/
+*.spec
+
+# Secrets & credentials (NEVER COMMIT)
+.env
+.env.*
+*credentials*.json
+*service_account*.json
+*secret*.json
+token.json

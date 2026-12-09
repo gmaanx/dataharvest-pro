@@ -1,0 +1,55 @@
+{
+  "generated_at": "2026-12-09T10:56:11.460932+00:00",
+  "http_only_benchmark": {
+    "mode": "http_lightweight_only",
+    "pages_succeeded": 343,
+    "records_stored": 20000,
+    "js_renders_used": 0,
+    "wall_clock_s": 5.042,
+    "pages_per_sec": 68.0,
+    "records_per_sec": 3966.8,
+    "latency_ms": {
+      "mean": 171.27,
+      "p50": 13.821,
+      "p95": 721.087
+    },
+    "cpu_percent_mean": 98.2,
+    "memory_rss_mb": {
+      "start": 142.71,
+      "peak": 181.4,
+      "delta": 38.69
+    },
+    "sqlite_disk_mb": 12.906,
+    "sheets_sync_rows_per_sec": 23109.9
+  },
+  "browser_only_benchmark": {
+    "mode": "browser_playwright_js_only",
+    "pages_succeeded": 21,
+    "records_stored": 2000,
+    "js_renders_used": 21,
+    "wall_clock_s": 3.244,
+    "pages_per_sec": 6.5,
+    "records_per_sec": 616.5,
+    "latency_ms": {
+      "mean": 59.12,
+      "p50": 52.879,
+      "p95": 88.711
+    },
+    "cpu_percent_mean": 31.0,
+    "memory_rss_mb": {
+      "start": 176.41,
+      "peak": 180.2,
+      "delta": 3.79
+    },
+    "sqlite_disk_mb": 1.176,
+    "sheets_sync_rows_per_sec": 20199.2
+  },
+  "desktop_ui_responsiveness": {
+    "records_extracted_in_background": 10000,
+    "ui_heartbeat_samples": 176,
+    "ui_event_interval_p50_ms": 16.326,
+    "ui_event_interval_p95_ms": 31.694,
+    "ui_max_stall_ms": 140.95,
+    "remained_responsive_under_50ms_p95": true
+  }
+}

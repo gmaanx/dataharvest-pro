@@ -1,0 +1,135 @@
+# DataHarvest Pro — Configuration for the Four Local Mock Websites (70,000 Ground-Truth Records)
+
+db_path: data/dataharvest.db
+log_dir: logs
+export_dir: exports
+user_agent: "DataHarvestPro/1.0"
+global_max_concurrency: 64
+db_batch_size: 1000
+checkpoint_interval_pages: 100
+lease_timeout_s: 60
+
+sheets:
+  enabled: true
+  spreadsheet_id: "mock-70k-client-workbook"
+  credentials_env_var: "DATAHARVEST_SHEETS_CREDENTIALS_PATH"
+  batch_size: 5000
+  max_retries: 5
+  base_backoff_s: 0.1
+  max_backoff_s: 5.0
+  summary_tab_name: "Quality_Summary"
+
+sites:
+  - site_id: site1_static_catalog
+    name: "Mock Site 1 — Static HTML Sitemap Catalog"
+    enabled: true
+    adapter_type: static_html
+    fetcher_type: httpx
+    parser_engine: selectolax
+    base_url: "http://127.0.0.1:18765"
+    seed_urls: []
+    sitemap_url: "http://127.0.0.1:18765/site1/sitemap.xml"
+    respect_robots_txt: true
+    item_container_selector: "article.catalog-card"
+    unique_key_fields: ["external_id"]
+    rate_limit_rps: 5000.0
+    max_concurrency: 32
+    expected_total_records: 20000
+    sheet_tab_name: "Site1_Static"
+    pagination:
+      mode: none
+    fields:
+      - { name: external_id, selector: "span.ext-id", field_type: str, required: true }
+      - { name: title, selector: "h2.title", field_type: str, required: true }
+      - { name: category, selector: "span.category", field_type: str, required: true }
+      - { name: price, selector: "span.price", field_type: float, required: false, min_value: 0.0 }
+      - { name: rating, selector: "span.rating", field_type: float, required: false, min_value: 0.0, max_value: 5.0 }
+      - { name: in_stock, selector: "span.stock", field_type: bool, required: true }
+      - { name: published_date, selector: "time.pub-date", attribute: "datetime", field_type: iso_date, required: true }
+
+  - site_id: site2_paginated_table
+    name: "Mock Site 2 — Paginated HTML Directory Table"
+    enabled: true
+    adapter_type: paginated_html
+    fetcher_type: httpx
+    parser_engine: selectolax
+    base_url: "http://127.0.0.1:18765"
+    seed_urls:
+      - "http://127.0.0.1:18765/site2/table?page=1"
+    respect_robots_txt: true
+    item_container_selector: "table#directory tbody tr.record-row"
+    unique_key_fields: ["external_id"]
+    rate_limit_rps: 5000.0
+    max_concurrency: 24
+    expected_total_records: 22000
+    sheet_tab_name: "Site2_Paginated"
+    pagination:
+      mode: next_selector
+      next_selector: "a.next-page"
+      next_attribute: href
+    fields:
+      - { name: external_id, selector: "td.c-id", field_type: str, required: true }
+      - { name: title, selector: "td.c-title", field_type: str, required: true }
+      - { name: category, selector: "td.c-cat", field_type: str, required: true }
+      - { name: price, selector: "td.c-price", field_type: float, required: false, min_value: 0.0 }
+      - { name: rating, selector: "td.c-rating", field_type: float, required: false, min_value: 0.0, max_value: 5.0 }
+      - { name: in_stock, selector: "td.c-stock", field_type: bool, required: true }
+      - { name: published_date, selector: "td.c-date", field_type: iso_date, required: true }
+
+  - site_id: site3_json_api
+    name: "Mock Site 3 — Cursor-Paginated REST JSON API"
+    enabled: true
+    adapter_type: json_api
+    fetcher_type: httpx
+    base_url: "http://127.0.0.1:18765"
+    seed_urls:
+      - "http://127.0.0.1:18765/site3/api/items?cursor=0"
+    respect_robots_txt: true
+    item_container_selector: "data.records"
+    unique_key_fields: ["external_id"]
+    rate_limit_rps: 5000.0
+    max_concurrency: 24
+    expected_total_records: 25000
+    sheet_tab_name: "Site3_JSON_API"
+    pagination:
+      mode: json_cursor
+      json_next_path: "pagination.next_cursor"
+      cursor_param: "cursor"
+    fields:
+      - { name: external_id, selector: "id", field_type: str, required: true }
+      - { name: title, selector: "meta.title", field_type: str, required: true }
+      - { name: category, selector: "meta.category", field_type: str, required: true }
+      - { name: price, selector: "commercial.price_usd", field_type: float, required: false, min_value: 0.0 }
+      - { name: rating, selector: "review.score", field_type: float, required: false, min_value: 0.0, max_value: 5.0 }
+      - { name: in_stock, selector: "commercial.available", field_type: bool, required: true }
+      - { name: published_date, selector: "meta.published_at", field_type: iso_date, required: true }
+
+  - site_id: site4_js_spa
+    name: "Mock Site 4 — JavaScript-Rendered SPA"
+    enabled: true
+    adapter_type: js_spa
+    fetcher_type: playwright_auto
+    parser_engine: selectolax
+    base_url: "http://127.0.0.1:18765"
+    seed_urls:
+      - "http://127.0.0.1:18765/site4/spa?page=1"
+    respect_robots_txt: true
+    item_container_selector: "div.spa-record"
+    wait_for_selector: "div.spa-record"
+    unique_key_fields: ["external_id"]
+    rate_limit_rps: 500.0
+    max_concurrency: 4
+    expected_total_records: 3000
+    sheet_tab_name: "Site4_JS_SPA"
+    pagination:
+      mode: next_selector
+      next_selector: "a#spa-next-link"
+      next_attribute: href
+    fields:
+      - { name: external_id, selector: "span.spa-id", field_type: str, required: true }
+      - { name: title, selector: "h3.spa-title", field_type: str, required: true }
+      - { name: category, selector: "span.spa-cat", field_type: str, required: true }
+      - { name: price, selector: "span.spa-price", field_type: float, required: false, min_value: 0.0 }
+      - { name: rating, selector: "span.spa-rating", field_type: float, required: false, min_value: 0.0, max_value: 5.0 }
+      - { name: in_stock, selector: "span.spa-stock", field_type: bool, required: true }
+      - { name: published_date, selector: "span.spa-date", field_type: iso_date, required: true }

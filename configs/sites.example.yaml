@@ -1,0 +1,122 @@
+# DataHarvest Pro — Example Production Configuration Template
+# Replace base_url, seed_urls, and field selectors/JSON paths once client target URLs & schemas are finalized.
+# Set GOOGLE_APPLICATION_CREDENTIALS or DATAHARVEST_SHEETS_CREDENTIALS_PATH in the environment (never commit keys).
+
+db_path: data/production.db
+log_dir: logs
+export_dir: exports
+user_agent: "DataHarvestPro/1.0 (+https://client-domain.example/data-policy)"
+global_max_concurrency: 64
+db_batch_size: 500
+checkpoint_interval_pages: 100
+lease_timeout_s: 120
+
+sheets:
+  enabled: true
+  spreadsheet_id: "REPLACE_WITH_GOOGLE_SPREADSHEET_ID"
+  credentials_env_var: "DATAHARVEST_SHEETS_CREDENTIALS_PATH"
+  batch_size: 2000
+  max_retries: 5
+  base_backoff_s: 0.5
+  max_backoff_s: 30.0
+  summary_tab_name: "Quality_Summary"
+
+sites:
+  - site_id: client_site_1_directory
+    name: "Client Site 1 — Static HTML Directory"
+    enabled: true
+    adapter_type: static_html
+    fetcher_type: httpx
+    parser_engine: selectolax
+    base_url: "https://site1.example.com"
+    seed_urls:
+      - "https://site1.example.com/catalog/page/1"
+    respect_robots_txt: true
+    item_container_selector: "article.listing-card"
+    unique_key_fields: ["external_id"]
+    rate_limit_rps: 20.0
+    max_concurrency: 16
+    sheet_tab_name: "Site1_Directory"
+    pagination:
+      mode: next_selector
+      next_selector: "a.pagination-next"
+      next_attribute: href
+    fields:
+      - { name: external_id, selector: "article.listing-card", attribute: "data-id", field_type: str, required: true }
+      - { name: title, selector: "h2.title", field_type: str, required: true }
+      - { name: category, selector: "span.category", field_type: str, required: false }
+      - { name: price, selector: "span.price", field_type: float, required: false, min_value: 0.0 }
+      - { name: detail_url, selector: "a.detail-link", attribute: href, field_type: url, required: false }
+
+  - site_id: client_site_2_paginated
+    name: "Client Site 2 — Paginated HTML Table"
+    enabled: true
+    adapter_type: paginated_html
+    fetcher_type: httpx
+    parser_engine: selectolax
+    base_url: "https://site2.example.com"
+    seed_urls:
+      - "https://site2.example.com/records?page=1"
+    respect_robots_txt: true
+    item_container_selector: "table#records tbody tr"
+    unique_key_fields: ["external_id"]
+    rate_limit_rps: 15.0
+    max_concurrency: 12
+    sheet_tab_name: "Site2_Records"
+    pagination:
+      mode: next_selector
+      next_selector: "a[rel='next']"
+      next_attribute: href
+    fields:
+      - { name: external_id, selector: "td.col-id", field_type: str, required: true }
+      - { name: title, selector: "td.col-name", field_type: str, required: true }
+      - { name: updated_date, selector: "td.col-date", field_type: iso_date, required: false }
+
+  - site_id: client_site_3_api
+    name: "Client Site 3 — Public JSON API"
+    enabled: true
+    adapter_type: json_api
+    fetcher_type: httpx
+    base_url: "https://api.site3.example.com"
+    seed_urls:
+      - "https://api.site3.example.com/v1/items?cursor=0"
+    respect_robots_txt: true
+    item_container_selector: "data.items"
+    unique_key_fields: ["external_id"]
+    rate_limit_rps: 40.0
+    max_concurrency: 24
+    sheet_tab_name: "Site3_API"
+    pagination:
+      mode: json_cursor
+      json_next_path: "meta.next_cursor"
+      cursor_param: "cursor"
+    fields:
+      - { name: external_id, selector: "id", field_type: str, required: true }
+      - { name: title, selector: "attributes.name", field_type: str, required: true }
+      - { name: price, selector: "pricing.usd", field_type: float, required: false, min_value: 0.0 }
+      - { name: in_stock, selector: "inventory.available", field_type: bool, required: false }
+
+  - site_id: client_site_4_spa
+    name: "Client Site 4 — JS-Rendered SPA (Playwright Fallback Only When Needed)"
+    enabled: true
+    adapter_type: js_spa
+    fetcher_type: playwright_auto
+    parser_engine: selectolax
+    base_url: "https://spa.site4.example.com"
+    seed_urls:
+      - "https://spa.site4.example.com/listings?page=1"
+    respect_robots_txt: true
+    item_container_selector: "div.spa-item"
+    wait_for_selector: "div.spa-item"
+    unique_key_fields: ["external_id"]
+    rate_limit_rps: 10.0
+    max_concurrency: 4
+    sheet_tab_name: "Site4_SPA"
+    pagination:
+      mode: next_selector
+      next_selector: "a.spa-next"
+      next_attribute: href
+    fields:
+      - { name: external_id, selector: "span.sku", field_type: str, required: true }
+      - { name: title, selector: "h3.item-title", field_type: str, required: true }
+      - { name: price, selector: "span.item-price", field_type: float, required: false, min_value: 0.0 }

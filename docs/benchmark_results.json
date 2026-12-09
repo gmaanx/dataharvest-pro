@@ -1,0 +1,58 @@
+{
+  "generated_at": "2026-12-09T10:19:49+00:00",
+  "benchmark_70k_records_4_sites": {
+    "scenario": "70,000 Ground-Truth Records Across 4 Heterogeneous Websites (including Playwright JS SPA)",
+    "unique_valid_records": 70000,
+    "duplicates_skipped": 160,
+    "pages_fetched": 1124,
+    "js_renders_used": 31,
+    "wall_clock_s": 18.517,
+    "records_per_sec": 3780.3,
+    "pages_per_sec": 60.7,
+    "latency_ms": {
+      "mean": 136.727,
+      "p50": 11.583,
+      "p95": 652.207,
+      "p99": 1338.261
+    },
+    "memory_rss_mb": {
+      "baseline_mb": 160.56,
+      "peak_mb": 229.96,
+      "delta_mb": 69.4
+    },
+    "measured_record_accuracy": 1.0,
+    "measured_field_accuracy": 1.0,
+    "extraction_success_rate": 1.0,
+    "sheets_sync": {
+      "rows_synced": 70000,
+      "api_calls": 25,
+      "duration_s": 3.145,
+      "rows_per_sec": 22255.3
+    },
+    "csv_export": {
+      "rows_exported": 70000,
+      "duration_s": 1.223,
+      "rows_per_sec": 57222.2
+    }
+  },
+  "benchmark_70k_pages": {
+    "scenario": "70,000 Distinct Individual HTTP Pages Fetched & Parsed into SQLite WAL",
+    "pages_attempted": 70000,
+    "pages_succeeded": 70000,
+    "pages_failed": 0,
+    "unique_valid_records": 70000,
+    "wall_clock_s": 385.497,
+    "pages_per_sec": 181.6,
+    "latency_ms": {
+      "mean": 568.206,
+      "p50": 481.062,
+      "p95": 1483.467,
+      "p99": 2378.357
+    },
+    "memory_rss_mb": {
+      "baseline_mb": 252.99,
+      "peak_mb": 273.84,
+      "delta_mb": 20.85
+    }
+  }
+}
