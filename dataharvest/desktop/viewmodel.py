@@ -103,6 +103,8 @@ class AppViewModel(QObject):
         self.last_quality_report: QualityReport | None = None
         self.last_audit_summary: AuditSummary | None = None
         self.last_sync_report: FullSyncReport | None = None
+        self.last_preflight_report: Any = None
+        self.last_delivery_has_pending_sheets: bool = False
         self.local_sheets_emulator = LocalInMemorySheetsTransport()
 
         # Demo mode managed mock server & dataset
@@ -137,8 +139,8 @@ class AppViewModel(QObject):
         latest_run = self.storage.get_latest_run()
         projects = self.storage.list_projects(limit=10)
         stored_sites = self.storage.load_site_configs()
-        creds_connected = has_configured_google_credentials() or bool(
-            self.credentials_path and Path(self.credentials_path).exists()
+        creds_connected = has_configured_google_credentials(
+            explicit_path=self.credentials_path or None
         )
 
         unfinished_run: dict[str, Any] | None = None
@@ -180,6 +182,8 @@ class AppViewModel(QObject):
         self.last_quality_report = None
         self.last_audit_summary = None
         self.last_sync_report = None
+        self.last_preflight_report = None
+        self.last_delivery_has_pending_sheets = False
         self.state_updated.emit()
 
     def add_website_url(self, name: str, raw_url: str) -> DraftWebsiteEntry:
@@ -252,7 +256,8 @@ class AppViewModel(QObject):
             sites=sites,
             sheets=SheetsSyncConfig(
                 enabled=(self.destination_type == "google_sheets"),
-                spreadsheet_id=self.spreadsheet_id or ("demo-simulated-spreadsheet" if self.demo_mode else "local-preview-spreadsheet"),
+                spreadsheet_id=self.spreadsheet_id or ("demo-simulated-spreadsheet" if self.demo_mode else None),
+                credentials_path=self.credentials_path or None,
                 sync_during_extraction=self.sync_during_extraction,
                 column_mapping=dict(self.column_mapping),
                 ordered_columns=ordered_cols,
@@ -530,10 +535,14 @@ class AppViewModel(QObject):
         return out, cnt
 
     def execute_output_delivery(self) -> str:
-        """Deliver validated records to the selected output destination (Google Sheets, CSV, XLSX, or Local DB)."""
+        """Deliver validated records to the selected output destination (Google Sheets, CSV, XLSX, or Local DB).
+
+        Production mode (demo_mode=False) NEVER silently substitutes an in-memory mock transport for Google Sheets.
+        """
         cfg = self.build_platform_config()
         report = self.generate_current_quality_report()
         ordered_cols, inc_meta, _ = self._effective_exact_columns()
+        self.last_delivery_has_pending_sheets = False
 
         if self.destination_type == "csv":
             out = self.exports_dir / f"{self.project_id}_records.csv"
@@ -558,16 +567,37 @@ class AppViewModel(QObject):
             return f"Exported {cnt:,} validated records to {out.name}"
 
         if self.destination_type == "google_sheets":
-            use_emulator = self.demo_mode or not has_configured_google_credentials()
-            transport = self.local_sheets_emulator if use_emulator else None
-            syncer = GoogleSheetsSynchronizer(
-                storage=self.storage,
-                sheets_config=cfg.sheets,
-                sites=cfg.sites,
-                transport=transport,
-                log_dir=str(self.logs_dir),
-            )
+            if self.demo_mode:
+                syncer = GoogleSheetsSynchronizer(
+                    storage=self.storage,
+                    sheets_config=cfg.sheets,
+                    sites=cfg.sites,
+                    transport=self.local_sheets_emulator,
+                    log_dir=str(self.logs_dir),
+                )
+                try:
+                    sync_rep = syncer.sync_all(
+                        run_id=self.active_run_id,
+                        quality_summary_rows=report.to_sheets_summary_rows(),
+                    )
+                    self.last_sync_report = sync_rep
+                    return (
+                        f"Synchronized {sync_rep.total_appended + sync_rep.total_updated:,} records "
+                        f"to {sync_rep.spreadsheet_id} (Simulated Demo Workbook)"
+                    )
+                finally:
+                    syncer.close()
+
+            # Production path: ALWAYS authenticate against the real Google Sheets API v4 (zero mock fallback!)
+            syncer = None
             try:
+                syncer = GoogleSheetsSynchronizer(
+                    storage=self.storage,
+                    sheets_config=cfg.sheets,
+                    sites=cfg.sites,
+                    transport=None,
+                    log_dir=str(self.logs_dir),
+                )
                 sync_rep, fb_info = syncer.sync_all_with_fallback(
                     fallback_dir=self.exports_dir,
                     run_id=self.active_run_id,
@@ -575,21 +605,43 @@ class AppViewModel(QObject):
                 )
                 if sync_rep is not None:
                     self.last_sync_report = sync_rep
-                    mode_note = " (Simulated Demo Workbook)" if self.demo_mode else (
-                        " (Local Preview Workbook — connect credentials for live cloud sync)" if use_emulator else ""
-                    )
                     return (
                         f"Synchronized {sync_rep.total_appended + sync_rep.total_updated:,} records "
-                        f"to {sync_rep.spreadsheet_id}{mode_note}"
+                        f"to live Google Sheet '{sync_rep.spreadsheet_id}'"
                     )
+                self.last_delivery_has_pending_sheets = True
                 fb_xlsx = Path(fb_info["xlsx_path"])
                 self.exported_file_path = fb_xlsx
                 return (
-                    f"Google Sheets was unreachable; preserved pending sync state and saved "
-                    f"{fb_info['xlsx_rows']:,} records locally to {fb_xlsx.name}"
+                    f"Google Sheets sync did not complete ({fb_info['error']}); "
+                    f"preserved {fb_info['xlsx_rows']:,} PENDING records in SQLite and saved local fallback {fb_xlsx.name}"
+                )
+            except Exception as exc:
+                # CredentialSecurityError or transport init failure: preserve PENDING rows and export local fallback
+                self.last_delivery_has_pending_sheets = True
+                self.exports_dir.mkdir(parents=True, exist_ok=True)
+                fb_xlsx = self.exports_dir / f"{self.project_id}_sheets_fallback.xlsx"
+                fb_csv = self.exports_dir / f"{self.project_id}_sheets_fallback.csv"
+                cnt = self.storage.export_xlsx(
+                    fb_xlsx,
+                    column_mapping=self.column_mapping or None,
+                    ordered_columns=ordered_cols,
+                    include_metadata=inc_meta,
+                )
+                self.storage.export_csv(
+                    fb_csv,
+                    column_mapping=self.column_mapping or None,
+                    ordered_columns=ordered_cols,
+                    include_metadata=inc_meta,
+                )
+                self.exported_file_path = fb_xlsx
+                return (
+                    f"Google Sheets not authenticated ({exc}); kept {cnt:,} records PENDING in local database "
+                    f"and exported safe local copy to {fb_xlsx.name}"
                 )
             finally:
-                syncer.close()
+                if syncer is not None:
+                    syncer.close()
 
         return f"Stored {self.storage.count_records():,} validated records in local SQLite database"
 

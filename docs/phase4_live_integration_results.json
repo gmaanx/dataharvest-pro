@@ -1,0 +1,329 @@
+{
+  "executed_at_utc": "2026-12-10T01:45:08Z",
+  "authorized_preflight": [
+    {
+      "site_id": "live_books_toscrape",
+      "name": "Books to Scrape (Public HTML Sandbox)",
+      "url": "https://books.toscrape.com/catalogue/page-1.html",
+      "status": "PASS",
+      "http_status": 200,
+      "server": null,
+      "robots_allowed": true,
+      "crawl_delay_s": null,
+      "measured_rtt_ms": 404.6,
+      "permitted_rps": 5.0,
+      "estimated_70k_hours": 3.89,
+      "summary": "Authorized & reachable (HTTP 200, 405 ms RTT, est. permitted pace 5.0 pages/sec)."
+    },
+    {
+      "site_id": "live_quotes_toscrape",
+      "name": "Quotes to Scrape (Public HTML Sandbox)",
+      "url": "https://quotes.toscrape.com/page/1/",
+      "status": "PASS",
+      "http_status": 200,
+      "server": null,
+      "robots_allowed": true,
+      "crawl_delay_s": null,
+      "measured_rtt_ms": 277.97,
+      "permitted_rps": 5.0,
+      "estimated_70k_hours": 3.89,
+      "summary": "Authorized & reachable (HTTP 200, 278 ms RTT, est. permitted pace 5.0 pages/sec)."
+    },
+    {
+      "site_id": "live_openbrewery_14col",
+      "name": "Open Brewery DB (Authorized Public JSON API -> 14-Col Schema)",
+      "url": "https://api.openbrewerydb.org/v1/breweries?per_page=25&page=1",
+      "status": "PASS",
+      "http_status": 200,
+      "server": "cloudflare",
+      "robots_allowed": true,
+      "crawl_delay_s": null,
+      "measured_rtt_ms": 92.87,
+      "permitted_rps": 4.0,
+      "estimated_70k_hours": 4.86,
+      "summary": "Authorized & reachable (HTTP 200, 93 ms RTT, est. permitted pace 4.0 pages/sec)."
+    }
+  ],
+  "live_extraction": {
+    "pages_attempted": 10,
+    "pages_succeeded": 10,
+    "pages_failed": 0,
+    "elapsed_s": 4.56,
+    "observed_pages_per_sec": 2.19,
+    "observed_records_per_sec": 48.25,
+    "latency_p50_ms": 398.3,
+    "latency_p95_ms": 2111.8,
+    "per_source_records": {
+      "live_books_toscrape": 60,
+      "live_quotes_toscrape": 30,
+      "live_openbrewery_14col": 130
+    },
+    "live_14col_csv_rows": 130,
+    "live_14col_xlsx_rows": 130,
+    "live_sample_audit": {
+      "audited_records": 15,
+      "exact_record_matches": 15,
+      "measured_record_accuracy": 1.0,
+      "measured_field_accuracy": 1.0
+    },
+    "field_availability_14col": {
+      "present_fields": 892,
+      "missing_fields": 928,
+      "unavailable_fields": 0,
+      "invalid_fields": 0,
+      "failed_fields": 0
+    },
+    "geographic_coverage_top15": [
+      {
+        "city": "Bend",
+        "record_count": 3,
+        "share_pct": 2.31,
+        "sources_count": 1
+      },
+      {
+        "city": "Houston",
+        "record_count": 3,
+        "share_pct": 2.31,
+        "sources_count": 1
+      },
+      {
+        "city": "Anchorage",
+        "record_count": 2,
+        "share_pct": 1.54,
+        "sources_count": 1
+      },
+      {
+        "city": "Austin",
+        "record_count": 2,
+        "share_pct": 1.54,
+        "sources_count": 1
+      },
+      {
+        "city": "Denver",
+        "record_count": 2,
+        "share_pct": 1.54,
+        "sources_count": 1
+      },
+      {
+        "city": "Portland",
+        "record_count": 2,
+        "share_pct": 1.54,
+        "sources_count": 1
+      },
+      {
+        "city": "Saint Louis",
+        "record_count": 2,
+        "share_pct": 1.54,
+        "sources_count": 1
+      },
+      {
+        "city": "San Diego",
+        "record_count": 2,
+        "share_pct": 1.54,
+        "sources_count": 1
+      },
+      {
+        "city": "Woodinville",
+        "record_count": 2,
+        "share_pct": 1.54,
+        "sources_count": 1
+      },
+      {
+        "city": "Abington",
+        "record_count": 1,
+        "share_pct": 0.77,
+        "sources_count": 1
+      },
+      {
+        "city": "Anoka",
+        "record_count": 1,
+        "share_pct": 0.77,
+        "sources_count": 1
+      },
+      {
+        "city": "Arlington",
+        "record_count": 1,
+        "share_pct": 0.77,
+        "sources_count": 1
+      },
+      {
+        "city": "Aston",
+        "record_count": 1,
+        "share_pct": 0.77,
+        "sources_count": 1
+      },
+      {
+        "city": "Atlanta",
+        "record_count": 1,
+        "share_pct": 0.77,
+        "sources_count": 1
+      },
+      {
+        "city": "Aztec",
+        "record_count": 1,
+        "share_pct": 0.77,
+        "sources_count": 1
+      }
+    ],
+    "unique_cities_count": 119,
+    "missing_city_records": 0,
+    "reconciliation": [
+      {
+        "run_id": "phase4_live_run",
+        "site_id": "live_books_toscrape",
+        "pages_attempted": 3,
+        "pages_succeeded": 3,
+        "pages_failed": 0,
+        "pages_policy_blocked": 0,
+        "pages_not_modified": 0,
+        "records_processed": 60,
+        "records_inserted": 60,
+        "records_updated": 0,
+        "records_skipped_duplicate": 0,
+        "records_failed_validation": 0,
+        "fields_present": 180,
+        "fields_missing": 0,
+        "fields_unavailable": 0,
+        "fields_invalid": 0,
+        "fields_failed": 0,
+        "updated_at": "2026-12-10T01:45:00.321575+00:00"
+      },
+      {
+        "run_id": "phase4_live_run",
+        "site_id": "live_openbrewery_14col",
+        "pages_attempted": 4,
+        "pages_succeeded": 4,
+        "pages_failed": 0,
+        "pages_policy_blocked": 0,
+        "pages_not_modified": 0,
+        "records_processed": 130,
+        "records_inserted": 130,
+        "records_updated": 0,
+        "records_skipped_duplicate": 0,
+        "records_failed_validation": 0,
+        "fields_present": 892,
+        "fields_missing": 928,
+        "fields_unavailable": 0,
+        "fields_invalid": 0,
+        "fields_failed": 0,
+        "updated_at": "2026-12-10T01:45:00.996486+00:00"
+      },
+      {
+        "run_id": "phase4_live_run",
+        "site_id": "live_quotes_toscrape",
+        "pages_attempted": 3,
+        "pages_succeeded": 3,
+        "pages_failed": 0,
+        "pages_policy_blocked": 0,
+        "pages_not_modified": 0,
+        "records_processed": 30,
+        "records_inserted": 30,
+        "records_updated": 0,
+        "records_skipped_duplicate": 0,
+        "records_failed_validation": 0,
+        "fields_present": 60,
+        "fields_missing": 0,
+        "fields_unavailable": 0,
+        "fields_invalid": 0,
+        "fields_failed": 0,
+        "updated_at": "2026-12-10T01:45:00.321575+00:00"
+      }
+    ]
+  },
+  "restricted_domain_policy_audit": [
+    {
+      "domain": "tryst.link",
+      "status": "BLOCKED",
+      "pii_policy_allowed": false,
+      "pii_policy_code": "POLICY_UNAUTHORIZED_SENSITIVE_PII_SOURCE",
+      "robots_allowed": false,
+      "robots_reason": "ROBOTS_TXT_DISALLOWED",
+      "crawl_delay_s": null,
+      "server": null,
+      "notes": [
+        "Also restricted by robots.txt (ROBOTS_TXT_DISALLOWED)."
+      ],
+      "summary": "Blocked unauthorized collection from tryst.link: Personal adult-worker directory whose robots.txt disallows all non-search crawlers (Disallow: /) and contains sensitive individual contact details."
+    },
+    {
+      "domain": "eros.com",
+      "status": "BLOCKED",
+      "pii_policy_allowed": false,
+      "pii_policy_code": "POLICY_UNAUTHORIZED_SENSITIVE_PII_SOURCE",
+      "robots_allowed": true,
+      "robots_reason": null,
+      "crawl_delay_s": null,
+      "server": "cloudflare",
+      "notes": [
+        "Origin sits behind Cloudflare (anti-bot challenges may occur at scale)."
+      ],
+      "summary": "Blocked unauthorized collection from eros.com: Personal adult-service directory protected by Cloudflare with disallowed search/contact/query routes and sensitive individual PII."
+    },
+    {
+      "domain": "eurogirlsescort.com",
+      "status": "BLOCKED",
+      "pii_policy_allowed": false,
+      "pii_policy_code": "POLICY_UNAUTHORIZED_SENSITIVE_PII_SOURCE",
+      "robots_allowed": true,
+      "robots_reason": null,
+      "crawl_delay_s": 5.0,
+      "server": "cloudflare",
+      "notes": [
+        "robots.txt advertises Crawl-delay: 5s (max 0.20 req/s).",
+        "Origin sits behind Cloudflare (anti-bot challenges may occur at scale)."
+      ],
+      "summary": "Blocked unauthorized collection from eurogirlsescort.com: Personal adult-service directory containing sensitive individual contact details protected by Cloudflare and strict Crawl-delay constraints."
+    },
+    {
+      "domain": "onlyfans.com",
+      "status": "BLOCKED",
+      "pii_policy_allowed": false,
+      "pii_policy_code": "POLICY_UNAUTHORIZED_SENSITIVE_PII_SOURCE",
+      "robots_allowed": true,
+      "robots_reason": null,
+      "crawl_delay_s": null,
+      "server": "cloudflare",
+      "notes": [
+        "Origin sits behind Cloudflare (anti-bot challenges may occur at scale)."
+      ],
+      "summary": "Blocked unauthorized collection from onlyfans.com: Creator platform protected by Cloudflare whose robots.txt disallows /*/likes and restricts automated personal profile scraping."
+    },
+    {
+      "domain": "instagram.com",
+      "status": "BLOCKED",
+      "pii_policy_allowed": false,
+      "pii_policy_code": "POLICY_UNAUTHORIZED_SENSITIVE_PII_SOURCE",
+      "robots_allowed": false,
+      "robots_reason": "ROBOTS_TXT_DISALLOWED",
+      "crawl_delay_s": null,
+      "server": null,
+      "notes": [
+        "Also restricted by robots.txt (ROBOTS_TXT_DISALLOWED)."
+      ],
+      "summary": "Blocked unauthorized collection from instagram.com: Social platform whose robots.txt and Automated Data Collection Terms explicitly prohibit automated collection without express written permission / official Meta Graph API authorization."
+    }
+  ],
+  "google_sheets_live_check": {
+    "status": "BLOCKED",
+    "api_discovery_reachable": true,
+    "api_discovery_rtt_ms": 618.8,
+    "credentials_configured": false,
+    "service_account_email": null,
+    "spreadsheet_accessible": null,
+    "spreadsheet_title": null,
+    "summary": "Google Sheets API is reachable (619 ms TLS RTT), but no valid Google Service Account JSON key is configured. Configure a service-account key file or switch destination to Excel (.xlsx) / CSV.",
+    "error_detail": "No Google Sheets credentials configured. Select a Service Account JSON key file or set DATAHARVEST_SHEETS_CREDENTIALS_PATH, GOOGLE_APPLICATION_CREDENTIALS, or DATAHARVEST_SHEETS_CREDENTIALS_JSON."
+  },
+  "storage_preflight": {
+    "status": "PASS",
+    "free_disk_gb": 57.16,
+    "writable": true,
+    "summary": "SQLite WAL storage ready (57.2 GB free on drive)."
+  },
+  "completion_estimates": {
+    "observed_live_aggregate_rps": 14.0,
+    "est_70k_at_observed_live_pace_s": 31963.5,
+    "est_70k_at_preflight_permitted_pace_s": 5000.0,
+    "est_70k_at_crawl_delay_5s_single_host_s": 350000.0
+  }
+}

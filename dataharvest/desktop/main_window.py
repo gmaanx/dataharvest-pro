@@ -169,7 +169,11 @@ class MainWindow(QMainWindow):
             ),
             "preview": DataPreviewScreen(vm=self.vm, on_show_diagnostics=self.show_diagnostics_dialog),
             "destination": OutputDestinationScreen(vm=self.vm, on_show_diagnostics=self.show_diagnostics_dialog),
-            "review": ReviewConfirmScreen(vm=self.vm, on_start_extraction=self.start_full_extraction),
+            "review": ReviewConfirmScreen(
+                vm=self.vm,
+                on_start_extraction=self.start_full_extraction,
+                on_show_diagnostics=self.show_diagnostics_dialog,
+            ),
             "progress": ExtractionProgressScreen(
                 vm=self.vm,
                 on_retry_resume=self.resume_current_paused_extraction,

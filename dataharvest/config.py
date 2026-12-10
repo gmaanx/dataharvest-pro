@@ -106,6 +106,7 @@ class SheetsSyncConfig(BaseModel):
     enabled: bool = False
     spreadsheet_id: str | None = None
     credentials_env_var: str = "DATAHARVEST_SHEETS_CREDENTIALS_PATH"
+    credentials_path: str | None = None
     batch_size: int = Field(default=2000, ge=1, le=10000)
     max_rows_per_tab: int = Field(default=250_000, ge=10, le=2_000_000)
     max_retries: int = Field(default=5, ge=0, le=15)

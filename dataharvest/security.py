@@ -34,12 +34,29 @@ def resolve_google_credentials(
     fallback_env_var: str = "GOOGLE_APPLICATION_CREDENTIALS",
     json_env_var: str = "DATAHARVEST_SHEETS_CREDENTIALS_JSON",
     workspace_root: Path | None = None,
+    explicit_path: str | Path | None = None,
 ) -> LoadedGoogleCredentials:
-    """Resolve Google service-account credentials strictly from environment variables.
+    """Resolve Google service-account credentials from an explicit key path or environment variables.
 
     Rejects credential files placed inside tracked workspace directories unless
     covered by ignore rules or stored outside the repository.
     """
+    if explicit_path:
+        cred_path = Path(explicit_path).expanduser().resolve()
+        if not cred_path.exists() or not cred_path.is_file():
+            raise CredentialSecurityError(f"Configured credential file does not exist: {cred_path}")
+        if workspace_root is not None:
+            ws = workspace_root.resolve()
+            if ws in cred_path.parents and not _is_gitignored_name(cred_path.name):
+                raise CredentialSecurityError(
+                    f"Refusing to load credential file {cred_path.name} inside workspace without secret naming pattern."
+                )
+        try:
+            parsed = json.loads(cred_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise CredentialSecurityError(f"Credential file {cred_path} is not valid JSON") from exc
+        return _validate_service_account_dict(parsed, source=f"file:{cred_path.name}")
+
     inline_json = os.environ.get(json_env_var)
     if inline_json:
         try:
@@ -51,7 +68,8 @@ def resolve_google_credentials(
     raw_path = os.environ.get(env_var) or os.environ.get(fallback_env_var)
     if not raw_path:
         raise CredentialSecurityError(
-            f"No Google Sheets credentials configured. Set {env_var}, {fallback_env_var}, or {json_env_var}."
+            f"No Google Sheets credentials configured. Select a Service Account JSON key file or set "
+            f"{env_var}, {fallback_env_var}, or {json_env_var}."
         )
 
     cred_path = Path(raw_path).expanduser().resolve()
@@ -77,6 +95,7 @@ def has_configured_google_credentials(
     env_var: str = "DATAHARVEST_SHEETS_CREDENTIALS_PATH",
     fallback_env_var: str = "GOOGLE_APPLICATION_CREDENTIALS",
     json_env_var: str = "DATAHARVEST_SHEETS_CREDENTIALS_JSON",
+    explicit_path: str | Path | None = None,
 ) -> bool:
     """Return True if Google Sheets credentials are present and valid."""
     try:
@@ -84,6 +103,7 @@ def has_configured_google_credentials(
             env_var=env_var,
             fallback_env_var=fallback_env_var,
             json_env_var=json_env_var,
+            explicit_path=explicit_path,
         )
         return True
     except CredentialSecurityError:

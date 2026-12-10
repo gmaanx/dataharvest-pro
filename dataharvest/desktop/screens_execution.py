@@ -571,7 +571,10 @@ class CompletionScreen(CenteredStage):
         unresolved = rep.pages_failed
         total_delivered = rep.total_valid_records
 
-        if unresolved > 0 or total_delivered == 0:
+        if self.vm.last_delivery_has_pending_sheets:
+            self.header.headline_label.setText("Saved locally — Google Sheets sync pending.")
+            self.done_pill.set_status("Google Sheets pending", "amber")
+        elif unresolved > 0 or total_delivered == 0:
             self.header.headline_label.setText("Delivered with items to review.")
             self.done_pill.set_status(f"{unresolved} unresolved page(s)", "amber")
         else:
@@ -591,7 +594,7 @@ class CompletionScreen(CenteredStage):
             f"• Remaining notes: {narrative['what_remains_uncertain']}"
         )
 
-        if self.vm.destination_type == "google_sheets":
+        if self.vm.destination_type == "google_sheets" and not self.vm.last_delivery_has_pending_sheets:
             self.primary_open_btn.setText("Open Google Sheets")
         elif self.vm.exported_file_path:
             self.primary_open_btn.setText("Open exported file")
@@ -599,7 +602,10 @@ class CompletionScreen(CenteredStage):
             self.primary_open_btn.setText("Browse in Data Explorer")
 
     def _open_primary_output(self) -> None:
-        if self.vm.destination_type == "google_sheets":
+        if (
+            self.vm.destination_type == "google_sheets"
+            and not self.vm.last_delivery_has_pending_sheets
+        ):
             if not self.vm.demo_mode and self.vm.spreadsheet_id and not self.vm.spreadsheet_id.startswith("local-"):
                 QDesktopServices.openUrl(QUrl(f"https://docs.google.com/spreadsheets/d/{self.vm.spreadsheet_id}/edit"))
             else:

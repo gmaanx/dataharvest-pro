@@ -2,7 +2,7 @@
 
 - **Command Executed**: `.\.venv\Scripts\pytest.exe -v`
 - **Runtime**: Python `3.12.0` (`pytest 9.2.0`, `PySide6 6.12.1`, `Playwright`, `Scrapy`, `Selectolax 1.0.2`, `SQLite WAL`)
-- **Result**: **`25 passed, 0 failed` in `111.12s`**
+- **Result**: **`30 passed, 0 failed` in `122.40s`**
 
 ---
 
@@ -26,6 +26,11 @@
 | `tests/test_phase3_fault_tolerance_and_extensibility.py` | `test_fourth_source_adapter_extensibility_without_core_changes` | Registers a 4th custom NDJSON source adapter (`source_delta_ndjson`) and runs E2E with zero edits to core engine files | **PASSED** |
 | `tests/test_phase3_fault_tolerance_and_extensibility.py` | `test_fault_tolerance_five_field_states_reconciliation_and_sheets_outage_fallback` | Socket drops, timeouts, `429`/`503`, crash recovery, low-disk pause, corrupt JSON-LD (`failed` field state), structure drift, per-source reconciliation equation, and Google Sheets outage `.xlsx`/`.csv` fallback | **PASSED** |
 | `tests/test_phase3_fault_tolerance_and_extensibility.py` | `test_desktop_operational_controls_and_14col_preset` | Verifies PySide6 `14-column profile preset`, `Start`, `Pause`, `Resume`, live `Export`, and `Cancel` controls | **PASSED** |
+| `tests/test_phase4_live_integration.py` | `test_production_mode_has_zero_mock_sheets_fallback_and_validates_explicit_key` | Verifies production mode (`demo_mode=False`) never substitutes `LocalInMemorySheetsTransport`, preserves `PENDING` SQLite state, writes real local fallback exports, and validates explicit UI JSON key files | **PASSED** |
+| `tests/test_phase4_live_integration.py` | `test_pii_guard_blocks_unauthorized_sensitive_directories_and_allows_authorized_public_sources` | Blocks unauthorized sensitive personal-contact directories & prohibited social scrapers while permitting authorized public/local hosts | **PASSED** |
+| `tests/test_phase4_live_integration.py` | `test_geographic_coverage_aggregates_and_unavailable_vs_failure_distinction` | Verifies non-identifying `City` aggregate geographic coverage (zero PII) and explicit 5-state unavailable vs. extraction-failure reporting | **PASSED** |
+| `tests/test_phase4_live_integration.py` | `test_desktop_preflight_screen_blocks_restricted_or_unauthenticated_production_runs` | Verifies Screen 5 never fakes green connection without credentials and Screen 6 Preflight Gate blocks launch on restricted/unauthenticated production setups | **PASSED** |
+| `tests/test_phase4_live_integration.py` | `test_live_https_extraction_authorized_public_sources_14col_schema_and_sheets_discovery` | Executes real live HTTPS extraction from `books.toscrape.com` & `api.openbrewerydb.org` mapped into exact 14 client columns + live Google Sheets API v4 TLS discovery | **PASSED** |
 | `tests/test_resilience_crash_pause_network.py` | `test_network_interruptions_and_rate_limits_recover_100_percent` | 100% recovery across transient TCP resets, 503s, and 429 `Retry-After` | **PASSED** |
 | `tests/test_resilience_crash_pause_network.py` | `test_process_crash_recovery_and_incremental_etag_304` | Recovers abandoned `IN_PROGRESS` leases and skips unchanged pages via HTTP `304 Not Modified` | **PASSED** |
 | `tests/test_resilience_crash_pause_network.py` | `test_pause_and_resume_lifecycle_controls` | Verifies external `PAUSE` / `RUN` / `STOP` control state machine | **PASSED** |

@@ -65,8 +65,31 @@ class SiteQualityMetrics(BaseModel):
     overall_completeness: float
 
 
+class GeographicCoverageEntry(BaseModel):
+    """Non-identifying aggregate geographic coverage bucket (contains zero PII)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    city: str
+    record_count: int
+    share_pct: float
+    sources_count: int
+
+
+class FieldAvailabilitySummary(BaseModel):
+    """Distinguishes genuinely absent/unavailable source data from validation or extraction failures."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    present_fields: int = 0
+    missing_fields: int = 0
+    unavailable_fields: int = 0
+    invalid_fields: int = 0
+    failed_fields: int = 0
+
+
 class QualityReport(BaseModel):
-    """Complete completeness, measured accuracy, coverage, and operational extraction success report."""
+    """Complete completeness, measured accuracy, coverage, geographic aggregates, and extraction success report."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -86,10 +109,14 @@ class QualityReport(BaseModel):
     rejected_records_count: int
     duplicates_skipped: int
     cross_url_duplicates: int
-    # Completeness & anomaly detection
+    # Completeness, 5-state availability vs failure, & non-identifying geographic aggregates
     overall_field_completeness: float
     total_suspicious_records: int
     suspicious_flag_counts: dict[str, int]
+    field_availability: FieldAvailabilitySummary = Field(default_factory=FieldAvailabilitySummary)
+    unique_cities_count: int = 0
+    missing_city_records: int = 0
+    geographic_coverage: list[GeographicCoverageEntry] = Field(default_factory=list)
     per_site: list[SiteQualityMetrics]
     # Measured semantic accuracy
     accuracy_audit: AuditSummary
@@ -193,8 +220,44 @@ class QualityReport(BaseModel):
             for k, v in sorted(self.suspicious_flag_counts.items(), key=lambda x: (-x[1], x[0])):
                 lines.append(f"| `{k}` | {v:,} |")
 
+        fa = self.field_availability
+        if (fa.present_fields + fa.missing_fields + fa.unavailable_fields + fa.invalid_fields + fa.failed_fields) > 0:
+            lines.extend(
+                [
+                    "",
+                    "## 4. Field Availability vs. Extraction Failures (5-State Classification)",
+                    "",
+                    "> **Distinction**: `Missing` and `Unavailable` reflect data genuinely absent or marked private/N/A at the source (kept empty, never fabricated). `Failed` reflects an isolated parser/extraction failure.",
+                    "",
+                    "| Field Classification | Total Cells | Meaning |",
+                    "|---|---:|---|",
+                    f"| **Present** | {fa.present_fields:,} | Valid normalized value extracted |",
+                    f"| **Missing (Genuinely Absent)** | {fa.missing_fields:,} | Field not present on source page (left empty) |",
+                    f"| **Unavailable (Source Marked Private/N/A)** | {fa.unavailable_fields:,} | Explicitly unavailable at source (left empty, never `0`) |",
+                    f"| **Invalid (Optional Cleared)** | {fa.invalid_fields:,} | Malformed optional value cleared without fabrication |",
+                    f"| **Failed (Extraction Error)** | {fa.failed_fields:,} | Isolated sub-block parse failure (e.g. corrupt JSON-LD) |",
+                ]
+            )
+
+        if self.geographic_coverage:
+            lines.extend(
+                [
+                    "",
+                    "## 5. Non-Identifying Aggregate Geographic Coverage",
+                    "",
+                    f"- **Unique Cities Represented**: `{self.unique_cities_count:,}` | **Records Without City**: `{self.missing_city_records:,}`",
+                    "",
+                    "| City (Aggregate Only — Zero PII) | Records | Share | Sources |",
+                    "|---|---:|---:|---:|",
+                ]
+            )
+            for geo in self.geographic_coverage[:25]:
+                lines.append(
+                    f"| {geo.city} | {geo.record_count:,} | {geo.share_pct:.2f}% | {geo.sources_count} |"
+                )
+
         if self.accuracy_audit.discrepancies:
-            lines.extend(["", "## 4. Sample Audit Discrepancies (Up to 25)", ""])
+            lines.extend(["", "## 6. Sample Audit Discrepancies (Up to 25)", ""])
             for d in self.accuracy_audit.discrepancies[:25]:
                 lines.append(
                     f"- `{d.record_uid}` (`{d.field_name}`): stored={d.stored_value!r} vs reference={d.reference_value!r} ({d.source_url})"
@@ -511,6 +574,9 @@ class QualityAnalyzer:
             sid: {f.name: 0 for f in sc.fields} for sid, sc in self.sites_by_id.items()
         }
         flag_category_counts: dict[str, int] = {}
+        city_counts: dict[str, int] = {}
+        city_sources: dict[str, set[str]] = {}
+        missing_city_records = 0
 
         for rec in self.storage.iter_records():
             sid = rec["site_id"]
@@ -523,8 +589,16 @@ class QualityAnalyzer:
                     cat = ":".join(parts[:2]) if len(parts) >= 2 else fl
                     flag_category_counts[cat] = flag_category_counts.get(cat, 0) + 1
 
+            data = rec["data"]
+            raw_city = data.get("City") if "City" in data else data.get("city")
+            if isinstance(raw_city, str) and raw_city.strip():
+                c_key = raw_city.strip()
+                city_counts[c_key] = city_counts.get(c_key, 0) + 1
+                city_sources.setdefault(c_key, set()).add(sid)
+            elif "City" in data or "city" in data:
+                missing_city_records += 1
+
             if sid in site_field_nonnull:
-                data = rec["data"]
                 fmap = site_field_nonnull[sid]
                 for fname in fmap:
                     if data.get(fname) is not None and data.get(fname) != "":
@@ -588,6 +662,32 @@ class QualityAnalyzer:
             else 0.0
         )
 
+        recon_rows = [
+            r
+            for r in self.storage.get_source_reconciliation(effective_run_id)
+            if not self.sites_by_id or r["site_id"] in self.sites_by_id
+        ]
+        field_avail = FieldAvailabilitySummary(
+            present_fields=sum(int(r.get("fields_present") or 0) for r in recon_rows),
+            missing_fields=sum(int(r.get("fields_missing") or 0) for r in recon_rows),
+            unavailable_fields=sum(int(r.get("fields_unavailable") or 0) for r in recon_rows),
+            invalid_fields=sum(int(r.get("fields_invalid") or 0) for r in recon_rows),
+            failed_fields=sum(int(r.get("fields_failed") or 0) for r in recon_rows),
+        )
+
+        geo_entries: list[GeographicCoverageEntry] = []
+        if city_counts:
+            denom = max(1, total_valid)
+            for c_name, c_cnt in sorted(city_counts.items(), key=lambda x: (-x[1], x[0])):
+                geo_entries.append(
+                    GeographicCoverageEntry(
+                        city=c_name,
+                        record_count=c_cnt,
+                        share_pct=round((c_cnt / denom) * 100.0, 2),
+                        sources_count=len(city_sources.get(c_name, set())),
+                    )
+                )
+
         return QualityReport(
             generated_at=datetime.now(UTC).isoformat(),
             run_id=effective_run_id,
@@ -606,6 +706,10 @@ class QualityAnalyzer:
             overall_field_completeness=overall_comp,
             total_suspicious_records=total_susp,
             suspicious_flag_counts=flag_category_counts,
+            field_availability=field_avail,
+            unique_cities_count=len(city_counts),
+            missing_city_records=missing_city_records,
+            geographic_coverage=geo_entries,
             per_site=per_site_metrics,
             accuracy_audit=audit_summary or AuditSummary(),
         )

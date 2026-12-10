@@ -44,6 +44,12 @@ from dataharvest.desktop.components import (
 from dataharvest.desktop.viewmodel import AppViewModel, DraftWebsiteEntry
 from dataharvest.desktop.workers import AsyncServiceWorker
 from dataharvest.security import has_configured_google_credentials
+from dataharvest.services.preflight import (
+    PreflightReport,
+    SheetsPreflightCheck,
+    check_sheets_preflight,
+    run_preflight_validation,
+)
 from dataharvest.services.website_inspector import (
     DiscoveredMappingSuggestion,
     PreviewBatchOutcome,
@@ -1007,6 +1013,7 @@ class OutputDestinationScreen(CenteredStage):
     ) -> None:
         super().__init__(max_width=theme.CONTENT_MAX_WIDTH, parent=parent)
         self.vm = vm
+        self._conn_worker: AsyncServiceWorker | None = None
 
         self.header = ScreenHeader(
             "Where should your data go?",
@@ -1108,10 +1115,17 @@ class OutputDestinationScreen(CenteredStage):
             self.plain_help_lbl.setText(
                 "Demo Mode is active: synchronization runs against a safe local simulated workbook without touching real Google Sheets."
             )
-        elif has_configured_google_credentials():
+        elif has_configured_google_credentials(explicit_path=self.vm.credentials_path or None):
             self.sheets_status_pill.set_status("Credentials ready", "success")
+            self.plain_help_lbl.setText(
+                "Service Account key loaded. Paste your Google Sheet URL or ID and click Test connection to verify live access."
+            )
         else:
-            self.sheets_status_pill.set_status("Local preview / Connect key", "neutral")
+            self.sheets_status_pill.set_status("Credentials required", "amber")
+            self.plain_help_lbl.setText(
+                "Select a Google Cloud Service Account JSON key file on your PC and share your target Google Sheet "
+                "with the service account email as Editor — or choose Excel (.xlsx) / CSV above for local delivery."
+            )
 
     def _on_dest_toggled(self, code: str, checked: bool) -> None:
         if checked:
@@ -1139,37 +1153,53 @@ class OutputDestinationScreen(CenteredStage):
         if self.cred_input.text().strip():
             self.vm.save_settings({"credentials_file_path": self.cred_input.text().strip()})
 
-        try:
-            cfg = self.vm.build_platform_config()
-            use_local = self.vm.demo_mode or not has_configured_google_credentials()
-            transport = LocalInMemorySheetsTransport() if use_local else None
-            syncer = GoogleSheetsSynchronizer(
-                storage=self.vm.storage,
-                sheets_config=cfg.sheets,
-                sites=cfg.sites,
-                transport=transport,
+        self.test_conn_btn.setEnabled(False)
+        self.sheets_status_pill.set_status("Checking...", "amber")
+
+        cfg = self.vm.build_platform_config()
+        worker = AsyncServiceWorker(
+            coro_factory=lambda: check_sheets_preflight(
+                cfg,
+                demo_mode=self.vm.demo_mode,
+                destination_type="google_sheets",
+                credentials_path=self.vm.credentials_path or None,
+                spreadsheet_id=self.vm.spreadsheet_id or None,
             )
-            ok, msg = syncer.test_connection(self.vm.spreadsheet_id or None)
-            syncer.close()
-            if ok:
-                mode_tag = " (Local Simulation)" if use_local else " (Live Google Sheets API)"
+        )
+
+        def _done(chk: SheetsPreflightCheck) -> None:
+            self.test_conn_btn.setEnabled(True)
+            if chk.status == "PASS":
+                mode_tag = " (Simulated Demo)" if self.vm.demo_mode else " (Live Google Sheets API v4)"
                 self.sheets_status_pill.set_status("Verified", "success")
                 self.alert_card.show_friendly_error(
                     what_happened="Connection verified" + mode_tag,
-                    data_safety=msg,
-                    what_to_do_next="Click Continue below to review and start your extraction.",
+                    data_safety=chk.summary,
+                    what_to_do_next="Click Continue below to run final preflight validation before starting.",
                     variant="success",
                 )
             else:
-                fe = self.vm.raise_friendly_error(msg)
+                self.sheets_status_pill.set_status("Needs attention", "error")
                 self.alert_card.show_friendly_error(
-                    fe.what_happened, fe.data_safety, fe.what_to_do_next, fe.technical_detail, fe.variant
+                    what_happened="Google Sheets live connection is not ready yet.",
+                    data_safety=chk.summary,
+                    what_to_do_next="Select a valid Service Account JSON key + share your Google Sheet, or choose Excel (.xlsx) / CSV.",
+                    technical_detail=chk.error_detail or "",
+                    variant="amber",
                 )
-        except Exception as exc:
+
+        def _err(exc: Exception) -> None:
+            self.test_conn_btn.setEnabled(True)
+            self.sheets_status_pill.set_status("Error", "error")
             fe = self.vm.raise_friendly_error(exc)
             self.alert_card.show_friendly_error(
                 fe.what_happened, fe.data_safety, fe.what_to_do_next, fe.technical_detail, fe.variant
             )
+
+        worker.succeeded.connect(_done)
+        worker.failed.connect(_err)
+        self._conn_worker = worker
+        worker.start()
 
     def _save_and_continue(self) -> None:
         self.vm.spreadsheet_id = extract_spreadsheet_id(self.sheet_id_input.text())
@@ -1177,25 +1207,54 @@ class OutputDestinationScreen(CenteredStage):
 
 
 # ======================================================================
-# SCREEN 6 — REVIEW AND CONFIRM
+# SCREEN 6 — PREFLIGHT VALIDATION, REVIEW & CONFIRM
 # ======================================================================
 class ReviewConfirmScreen(CenteredStage):
     def __init__(
         self,
         vm: AppViewModel,
         on_start_extraction: Callable[[], None],
+        on_show_diagnostics: Callable[[str], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(max_width=theme.CONTENT_MAX_WIDTH, parent=parent)
         self.vm = vm
         self._on_start_extraction = on_start_extraction
+        self._preflight_worker: AsyncServiceWorker | None = None
 
         self.header = ScreenHeader(
-            "Ready when you are.",
-            "Double-check your setup below. Measured values come from your live preview; estimates depend on total pages discovered.",
+            "Preflight check — ready when you are.",
+            "We verify robots.txt rules, live network latency, PII safeguards, storage space, and output readiness before starting.",
         )
         self.column_layout.addWidget(self.header)
 
+        self.alert_card = FriendlyAlertCard(on_show_diagnostics=on_show_diagnostics)
+        self.column_layout.addWidget(self.alert_card)
+
+        # Live Preflight Validation Card
+        self.preflight_card = RoomyCard(radius=16, padding=(22, 18, 22, 18))
+        pf_head = QHBoxLayout()
+        pf_title = QLabel("Live preflight validation")
+        pf_title.setFont(theme.make_font(15, QFont.Weight.DemiBold))
+        self.preflight_pill = StatusPill("Checking...", "amber")
+        self.rerun_preflight_btn = SecondaryButton("Re-run preflight", icon_name="refresh")
+        self.rerun_preflight_btn.clicked.connect(self.run_preflight)
+        self.switch_xlsx_btn = SecondaryButton("Switch to Excel (.xlsx)", icon_name="folder")
+        self.switch_xlsx_btn.setVisible(False)
+        self.switch_xlsx_btn.clicked.connect(self._switch_to_xlsx_fallback)
+        pf_head.addWidget(pf_title)
+        pf_head.addStretch(1)
+        pf_head.addWidget(self.preflight_pill)
+        pf_head.addWidget(self.switch_xlsx_btn)
+        pf_head.addWidget(self.rerun_preflight_btn)
+        self.preflight_card.body_layout.addLayout(pf_head)
+
+        self.preflight_rows_layout = QVBoxLayout()
+        self.preflight_rows_layout.setSpacing(6)
+        self.preflight_card.body_layout.addLayout(self.preflight_rows_layout)
+        self.column_layout.addWidget(self.preflight_card)
+
+        # Configuration & Realistic Estimate Summary Card
         self.summary_card = RoomyCard()
         self.rows_layout = QVBoxLayout()
         self.rows_layout.setSpacing(10)
@@ -1212,14 +1271,132 @@ class ReviewConfirmScreen(CenteredStage):
         self.column_layout.addStretch(1)
 
     def refresh(self) -> None:
-        while self.rows_layout.count():
-            item = self.rows_layout.takeAt(0)
+        self.alert_card.clear_alert()
+        self.switch_xlsx_btn.setVisible(False)
+        self._render_summary_rows(preflight=None)
+        self.run_preflight()
+
+    def run_preflight(self) -> None:
+        self.alert_card.clear_alert()
+        self.preflight_pill.set_status("Checking...", "amber")
+        self.rerun_preflight_btn.setEnabled(False)
+        self.action_row.primary_btn.setEnabled(False)
+        self._clear_layout(self.preflight_rows_layout)
+
+        wait_lbl = QLabel("Running live robots.txt, network latency, storage, and destination checks...")
+        wait_lbl.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 12.5px;")
+        self.preflight_rows_layout.addWidget(wait_lbl)
+
+        cfg = self.vm.build_platform_config()
+        worker = AsyncServiceWorker(
+            coro_factory=lambda: run_preflight_validation(
+                cfg,
+                demo_mode=self.vm.demo_mode,
+                destination_type=self.vm.destination_type,
+                credentials_path=self.vm.credentials_path or None,
+                spreadsheet_id=self.vm.spreadsheet_id or None,
+                sample_probes=1,
+            )
+        )
+
+        def _done(report: PreflightReport) -> None:
+            self.rerun_preflight_btn.setEnabled(True)
+            self.vm.last_preflight_report = report
+            self._apply_preflight_report(report)
+
+        def _err(exc: Exception) -> None:
+            self.rerun_preflight_btn.setEnabled(True)
+            self.preflight_pill.set_status("Check failed", "error")
+            fe = self.vm.raise_friendly_error(exc)
+            self.alert_card.show_friendly_error(
+                fe.what_happened, fe.data_safety, fe.what_to_do_next, fe.technical_detail, fe.variant
+            )
+
+        worker.succeeded.connect(_done)
+        worker.failed.connect(_err)
+        self._preflight_worker = worker
+        worker.start()
+
+    def _apply_preflight_report(self, report: PreflightReport) -> None:
+        self._clear_layout(self.preflight_rows_layout)
+        self._render_summary_rows(preflight=report)
+
+        if report.overall_status == "READY":
+            self.preflight_pill.set_status("All checks passed", "success")
+        elif report.overall_status == "READY_WITH_WARNINGS":
+            self.preflight_pill.set_status("Ready with notes", "amber")
+        else:
+            self.preflight_pill.set_status("Blocked", "error")
+
+        for src in report.sources:
+            variant = "success" if src.status == "PASS" else ("amber" if src.status == "WARN" else "error")
+            self._add_preflight_row(src.site_name, src.summary, src.status, variant)
+
+        sh = report.sheets
+        sh_var = "success" if sh.status in {"PASS", "NOT_APPLICABLE"} else ("amber" if sh.status == "WARN" else "error")
+        self._add_preflight_row(
+            f"Destination ({sh.destination_type.upper()})",
+            sh.summary,
+            "READY" if sh.status == "NOT_APPLICABLE" else sh.status,
+            sh_var,
+        )
+
+        st = report.storage
+        st_var = "success" if st.status == "PASS" else ("amber" if st.status == "WARN" else "error")
+        self._add_preflight_row("Local SQLite WAL Storage", st.summary, st.status, st_var)
+
+        self.action_row.primary_btn.setEnabled(report.can_start)
+        only_sheets_blocked = (
+            not report.can_start
+            and report.sheets.status == "BLOCKED"
+            and report.storage.status != "BLOCKED"
+            and any(s.status != "BLOCKED" for s in report.sources)
+        )
+        self.switch_xlsx_btn.setVisible(only_sheets_blocked)
+
+        if not report.can_start and report.blockers:
+            self.alert_card.show_friendly_error(
+                what_happened="Preflight validation found a blocker before starting.",
+                data_safety="No pages have been requested for extraction yet.",
+                what_to_do_next=" ".join(report.blockers[:2]),
+                technical_detail="\n".join(report.blockers),
+                variant="amber" if only_sheets_blocked else "error",
+            )
+
+    def _add_preflight_row(self, title: str, detail: str, pill_text: str, variant: str) -> None:
+        row_w = QWidget()
+        row_l = QHBoxLayout(row_w)
+        row_l.setContentsMargins(0, 3, 0, 3)
+        row_l.setSpacing(10)
+        t_col = QVBoxLayout()
+        t_col.setSpacing(1)
+        t_lbl = QLabel(title)
+        t_lbl.setFont(theme.make_font(13, QFont.Weight.DemiBold))
+        d_lbl = QLabel(detail)
+        d_lbl.setWordWrap(True)
+        d_lbl.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: 12px;")
+        t_col.addWidget(t_lbl)
+        t_col.addWidget(d_lbl)
+        row_l.addLayout(t_col, 1)
+        row_l.addWidget(StatusPill(pill_text, variant), 0, Qt.AlignmentFlag.AlignTop)
+        self.preflight_rows_layout.addWidget(row_w)
+
+    def _switch_to_xlsx_fallback(self) -> None:
+        self.vm.destination_type = "xlsx"
+        self.run_preflight()
+
+    @staticmethod
+    def _clear_layout(layout: QVBoxLayout) -> None:
+        while layout.count():
+            item = layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
 
+    def _render_summary_rows(self, preflight: PreflightReport | None) -> None:
+        self._clear_layout(self.rows_layout)
         est = self.vm.compute_review_estimates()
         dest_labels = {
-            "google_sheets": f"Google Sheets ({self.vm.spreadsheet_id or 'Local preview workbook'})",
+            "google_sheets": f"Google Sheets ({self.vm.spreadsheet_id or 'Not set'})",
             "xlsx": "Excel Workbook (.xlsx)",
             "csv": "CSV File (.csv)",
             "sqlite": "Local SQLite Database",
@@ -1234,23 +1411,29 @@ class ReviewConfirmScreen(CenteredStage):
             if est["estimated_records"] is not None
             else "Indeterminate until discovery finishes"
         )
-        if est["estimated_runtime_s"] is not None:
+
+        if preflight and preflight.aggregate_permitted_rps:
+            obs_pace = f"{preflight.aggregate_permitted_rps:.2f} pages/sec (Observed RTT: {preflight.observed_median_rtt_ms:.0f} ms)"
+            if preflight.estimated_runtime_expected_s is not None:
+                secs = int(max(1, round(preflight.estimated_runtime_expected_s)))
+                hrs, rem = divmod(secs, 3600)
+                mins, rem_s = divmod(rem, 60)
+                dur_txt = f"{hrs}h {mins}m" if hrs else (f"{mins}m {rem_s}s" if mins else f"{rem_s}s")
+                rt_str = f"~{dur_txt} at {obs_pace}"
+            else:
+                rt_str = f"Indeterminate total · Permitted live pace: {obs_pace}"
+        elif est["estimated_runtime_s"] is not None:
             secs = int(max(1, round(est["estimated_runtime_s"])))
             mins, rem_s = divmod(secs, 60)
             rt_str = f"~{mins}m {rem_s}s (Estimated at {est['effective_rps']} pages/sec)" if mins else f"~{rem_s}s (Estimated)"
         else:
-            rt_str = (
-                f"Indeterminate total · Measured preview pace: {est['measured_preview_rps']} pages/sec"
-                if est["measured_preview_rps"]
-                else "Indeterminate until initial pages are processed"
-            )
+            rt_str = "Indeterminate until preflight / initial pages complete"
 
         res_str = (
             "Lightweight HTTP + headless Chromium only for JS-rendered pages"
             if est["uses_browser"]
             else "Lightweight HTTP only (low CPU and memory footprint)"
         )
-        limitations = "; ".join(est["access_notes"]) if est["access_notes"] else "Respects robots.txt and polite rate limits on all websites."
 
         items = [
             ("Project", self.vm.project_name + (" (Synthetic Demo)" if self.vm.demo_mode else "")),
@@ -1259,9 +1442,8 @@ class ReviewConfirmScreen(CenteredStage):
             ("Estimated pages", pages_str),
             ("Estimated records", recs_str),
             ("Output destination", dest_labels.get(self.vm.destination_type, self.vm.destination_type)),
-            ("Estimated runtime", rt_str),
+            ("Realistic runtime estimate", rt_str),
             ("Resource profile", res_str),
-            ("Access policy compliance", limitations),
         ]
 
         for label, value in items:

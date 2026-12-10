@@ -166,8 +166,19 @@ def capture_all_visual_qa_screenshots(shots_dir: Path) -> list[Path]:
         window.navigate_to("destination", animate=False)
         _snap("05_output_destination.png")
 
-        # 6. Screen 6 — Review and Confirm
+        # 6. Screen 6 — Preflight Validation, Review and Confirm
         window.navigate_to("review", animate=False)
+        review_screen = window._screens["review"]
+        import time as _time
+
+        t_pf = _time.monotonic()
+        while (
+            getattr(review_screen, "_preflight_worker", None) is not None
+            and review_screen._preflight_worker.isRunning()  # type: ignore[attr-defined]
+            and (_time.monotonic() - t_pf) < 8.0
+        ):
+            _pump_events(app, 4)
+            _time.sleep(0.02)
         _snap("06_review_confirm.png")
 
         # 7. Screen 7 — Extraction in Progress

@@ -54,6 +54,7 @@
   - Multi-Source Product Catalog Sample: [`examples/example_output_spreadsheet.xlsx`](examples/example_output_spreadsheet.xlsx) & [`examples/demo_dataset_sample.csv`](examples/demo_dataset_sample.csv)
 
 ### Engineering, Benchmarks & Acceptance Reports
+- [Phase 4 Live Integration & Production Validation Report (`LIVE_INTEGRATION_REPORT.md`)](LIVE_INTEGRATION_REPORT.md)
 - [Client 14-Column Schema & 70,000-Row Acceptance Report (`docs/CLIENT_SCHEMA_ACCEPTANCE_REPORT.md`)](docs/CLIENT_SCHEMA_ACCEPTANCE_REPORT.md)
 - [Multi-Scale Performance Benchmark Report — 1k / 10k / 70k / 160k Pages & Before/After Comparison (`docs/BENCHMARK_REPORT.md`)](docs/BENCHMARK_REPORT.md)
 - [Automated Test Suite Report (`docs/AUTOMATED_TEST_REPORT.md`)](docs/AUTOMATED_TEST_REPORT.md)

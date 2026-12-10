@@ -12,7 +12,7 @@ Generated automatically from actual execution of `tests/test_phase3_client_schem
 - **Malformed Required Records Quarantined**: `12` quarantined in `rejected_records`
 - **Unicode Profile Rows Verified**: `45,499` rows (`Montréal`, `São Paulo`, `München`, `Đà Nẵng`, `東京`, `Zürich`, `Łódź`)
 - **Cell-Level Ground-Truth Verification**: `980,000 / 980,000` cells (`100.00%` exact match; `0` fabricated missing values)
-- **Measured Timings**: Ingestion + Validation + WAL Storage `25.18s` | Google Sheets Sync (with retry + ambiguous-drop reconciliation) `8.30s` | 70k CSV + 70k XLSX Streaming Export `14.80s`
+- **Measured Timings**: Ingestion + Validation + WAL Storage `21.15s` | Google Sheets Sync (with retry + ambiguous-drop reconciliation) `7.85s` | 70k CSV + 70k XLSX Streaming Export `15.00s`
 
 ## 2. Field-by-Field Acceptance Matrix (Exact 14 Columns & Order)
 

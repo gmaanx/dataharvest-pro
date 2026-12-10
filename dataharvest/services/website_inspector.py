@@ -109,12 +109,18 @@ async def check_website_accessibility(
             respect_robots_txt=True,
         )
         if not allowed:
+            is_pii = reason == "POLICY_UNAUTHORIZED_SENSITIVE_PII_SOURCE"
             return WebsiteCheckResult(
                 url=raw_url,
                 canonical_url=canon_url,
                 status_label="Access restricted",
                 status_variant="error",
-                summary="Disallowed by this website's robots.txt policy. DataHarvest Pro respects access rules.",
+                summary=(
+                    "Blocked by sensitive personal-data (PII) & platform compliance safeguard. "
+                    "DataHarvest Pro does not collect unauthorized personal contact directories."
+                    if is_pii
+                    else "Disallowed by this website's robots.txt policy. DataHarvest Pro respects access rules."
+                ),
                 crawl_delay_s=crawl_delay,
             )
 

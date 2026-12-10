@@ -74,16 +74,42 @@ class GoogleSheetsApiTransport:
 
     SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
-    def __init__(self, credentials_env_var: str = "DATAHARVEST_SHEETS_CREDENTIALS_PATH") -> None:
+    def __init__(
+        self,
+        credentials_env_var: str = "DATAHARVEST_SHEETS_CREDENTIALS_PATH",
+        credentials_path: str | Path | None = None,
+    ) -> None:
         from google.oauth2 import service_account
         from googleapiclient.discovery import build
 
-        loaded = resolve_google_credentials(env_var=credentials_env_var)
+        loaded = resolve_google_credentials(
+            env_var=credentials_env_var,
+            explicit_path=credentials_path,
+        )
+        self.client_email = loaded.client_email
         creds = service_account.Credentials.from_service_account_info(
             loaded.info,
             scopes=self.SCOPES,
         )
         self._service = build("sheets", "v4", credentials=creds, cache_discovery=False)
+
+    def inspect_spreadsheet(self, spreadsheet_id: str) -> tuple[str, list[str]]:
+        """Non-destructively read remote spreadsheet title and worksheet titles via live Google Sheets API v4."""
+        try:
+            meta = (
+                self._service.spreadsheets()
+                .get(spreadsheetId=spreadsheet_id, fields="properties.title,sheets.properties.title")
+                .execute()
+            )
+            title = str(meta.get("properties", {}).get("title") or spreadsheet_id)
+            tabs = [
+                str(s.get("properties", {}).get("title", ""))
+                for s in meta.get("sheets", [])
+                if s.get("properties", {}).get("title")
+            ]
+            return title, tabs
+        except Exception as exc:
+            raise _classify_google_exception(exc) from exc
 
     def ensure_tabs(self, spreadsheet_id: str, tab_names: list[str]) -> None:
         try:
@@ -185,6 +211,11 @@ class LocalInMemorySheetsTransport:
             if name:
                 book.setdefault(name, [])
 
+    def inspect_spreadsheet(self, spreadsheet_id: str) -> tuple[str, list[str]]:
+        self._maybe_fail_before_write()
+        book = self.spreadsheets.setdefault(spreadsheet_id, {})
+        return spreadsheet_id, list(book.keys())
+
     def get_column_values(self, spreadsheet_id: str, tab_name: str, col_letter: str = "A") -> list[str]:
         self._maybe_fail_before_write()
         col_idx = _col_letter_to_index(col_letter)
@@ -276,7 +307,8 @@ class GoogleSheetsSynchronizer:
         self.max_workbook_cells = max_workbook_cells
         self.logger = get_structured_logger("dataharvest.sheets_sync", log_dir=log_dir)
         self.transport: SheetsTransport = transport or GoogleSheetsApiTransport(
-            credentials_env_var=sheets_config.credentials_env_var
+            credentials_env_var=sheets_config.credentials_env_var,
+            credentials_path=sheets_config.credentials_path,
         )
         self.enforce_quota_pacing = (
             enforce_quota_pacing
@@ -307,8 +339,16 @@ class GoogleSheetsSynchronizer:
 
     def test_connection(self, spreadsheet_id: str | None = None) -> tuple[bool, str]:
         """Non-destructively verify Google Sheets connectivity and target spreadsheet permissions."""
-        target_id = spreadsheet_id or self.sheets_config.spreadsheet_id or "local-preview-spreadsheet"
+        target_id = (spreadsheet_id or self.sheets_config.spreadsheet_id or "").strip()
+        if not target_id:
+            return False, "No Google Spreadsheet ID provided."
         try:
+            if hasattr(self.transport, "inspect_spreadsheet"):
+                (title, tabs), _ = self._call_with_backoff(
+                    getattr(self.transport, "inspect_spreadsheet"),
+                    target_id,
+                )
+                return True, f"Connected to spreadsheet '{title}' ({len(tabs)} worksheet tab(s))."
             self._call_with_backoff(self.transport.ensure_tabs, target_id, [])
             return True, f"Connected to spreadsheet '{target_id}'."
         except Exception as exc:

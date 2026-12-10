@@ -11,6 +11,8 @@ import xml.etree.ElementTree as ET
 
 import httpx
 
+from dataharvest.services.pii_guard import evaluate_source_pii_policy
+
 
 _TRACKING_PARAMS = frozenset(
     {
@@ -164,8 +166,13 @@ class DiscoveryManager:
         url: str,
         client: httpx.AsyncClient,
         respect_robots_txt: bool = True,
+        enforce_pii_guard: bool = True,
     ) -> tuple[bool, str | None, float | None]:
         """Return (allowed, block_reason, crawl_delay_s)."""
+        if enforce_pii_guard:
+            pii_dec = evaluate_source_pii_policy(url)
+            if not pii_dec.allowed:
+                return False, pii_dec.code or "POLICY_UNAUTHORIZED_SENSITIVE_PII_SOURCE", None
         if not respect_robots_txt:
             return True, None, None
         policy = await self.get_robots_policy(url, client)

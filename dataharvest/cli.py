@@ -93,7 +93,8 @@ def _cmd_sync_sheets(args: argparse.Namespace) -> None:
     storage = StorageEngine(cfg.db_path)
     try:
         sites = storage.load_site_configs() or cfg.sites
-        use_local = args.dry_run or not has_configured_google_credentials(cfg.sheets.credentials_env_var)
+        # Production mode NEVER silently substitutes an in-memory mock unless --dry-run is explicitly requested
+        use_local = bool(args.dry_run)
         transport = LocalInMemorySheetsTransport() if use_local else None
 
         analyzer = QualityAnalyzer(storage=storage, sites=sites)
@@ -106,20 +107,23 @@ def _cmd_sync_sheets(args: argparse.Namespace) -> None:
             transport=transport,
             log_dir=cfg.log_dir,
         )
-        sync_res = syncer.sync_all(quality_summary_rows=report.to_sheets_summary_rows())
-        print(
-            json.dumps(
-                {
-                    "mode": "local_emulator_dry_run" if use_local else "google_sheets_api_v4",
-                    "spreadsheet_id": sync_res.spreadsheet_id,
-                    "total_appended": sync_res.total_appended,
-                    "total_updated": sync_res.total_updated,
-                    "total_retries": sync_res.total_retries,
-                    "duration_ms": round(sync_res.duration_ms, 2),
-                },
-                indent=2,
+        try:
+            sync_res = syncer.sync_all(quality_summary_rows=report.to_sheets_summary_rows())
+            print(
+                json.dumps(
+                    {
+                        "mode": "local_emulator_dry_run" if use_local else "google_sheets_api_v4",
+                        "spreadsheet_id": sync_res.spreadsheet_id,
+                        "total_appended": sync_res.total_appended,
+                        "total_updated": sync_res.total_updated,
+                        "total_retries": sync_res.total_retries,
+                        "duration_ms": round(sync_res.duration_ms, 2),
+                    },
+                    indent=2,
+                )
             )
-        )
+        finally:
+            syncer.close()
     finally:
         storage.close()
 
