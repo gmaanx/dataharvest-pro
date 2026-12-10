@@ -1,0 +1,130 @@
+{
+  "generated_at_utc": "2026-12-10T02:05:01.784226+00:00",
+  "dataset_type": "Non-sensitive synthetic business registry fixtures (RFC 2606 .example.org)",
+  "scales": [
+    {
+      "scale_records": 1000,
+      "formats": [
+        "csv",
+        "jsonl",
+        "xlsx"
+      ],
+      "fixture_generation_s": 0.029,
+      "import_validation_s": 0.187,
+      "import_throughput_rows_per_sec": 5342.1,
+      "valid_records_stored": 980,
+      "duplicates_skipped": 20,
+      "invalid_records_rejected": 0,
+      "processing_errors": 0,
+      "delivery_export_and_verify_s": 0.245,
+      "xlsx_size_mb": 0.06,
+      "csv_size_mb": 0.2,
+      "delivery_verified": true,
+      "reconciled_with_sqlite": true,
+      "rss_start_mb": 64.9,
+      "peak_rss_mb": 70.7,
+      "rss_delta_mb": 5.8,
+      "expected_spec": {
+        "total_input_rows": 1000,
+        "expected_valid": 980,
+        "expected_duplicates": 20,
+        "expected_invalid": 0
+      }
+    },
+    {
+      "scale_records": 10000,
+      "formats": [
+        "csv",
+        "jsonl"
+      ],
+      "fixture_generation_s": 0.057,
+      "import_validation_s": 1.466,
+      "import_throughput_rows_per_sec": 6821.5,
+      "valid_records_stored": 9800,
+      "duplicates_skipped": 200,
+      "invalid_records_rejected": 0,
+      "processing_errors": 0,
+      "delivery_export_and_verify_s": 2.582,
+      "xlsx_size_mb": 0.55,
+      "csv_size_mb": 2.04,
+      "delivery_verified": true,
+      "reconciled_with_sqlite": true,
+      "rss_start_mb": 68.2,
+      "peak_rss_mb": 99.2,
+      "rss_delta_mb": 31.0,
+      "expected_spec": {
+        "total_input_rows": 10000,
+        "expected_valid": 9800,
+        "expected_duplicates": 200,
+        "expected_invalid": 0
+      }
+    },
+    {
+      "scale_records": 70000,
+      "formats": [
+        "csv",
+        "jsonl"
+      ],
+      "fixture_generation_s": 0.443,
+      "import_validation_s": 10.726,
+      "import_throughput_rows_per_sec": 6526.3,
+      "valid_records_stored": 68600,
+      "duplicates_skipped": 1400,
+      "invalid_records_rejected": 0,
+      "processing_errors": 0,
+      "delivery_export_and_verify_s": 17.586,
+      "xlsx_size_mb": 3.89,
+      "csv_size_mb": 14.27,
+      "delivery_verified": true,
+      "reconciled_with_sqlite": true,
+      "rss_start_mb": 79.2,
+      "peak_rss_mb": 180.3,
+      "rss_delta_mb": 101.1,
+      "expected_spec": {
+        "total_input_rows": 70000,
+        "expected_valid": 68600,
+        "expected_duplicates": 1400,
+        "expected_invalid": 0
+      }
+    },
+    {
+      "scale_records": 160000,
+      "formats": [
+        "csv",
+        "jsonl"
+      ],
+      "fixture_generation_s": 0.918,
+      "import_validation_s": 23.614,
+      "import_throughput_rows_per_sec": 6775.7,
+      "valid_records_stored": 156800,
+      "duplicates_skipped": 3200,
+      "invalid_records_rejected": 0,
+      "processing_errors": 0,
+      "delivery_export_and_verify_s": 41.921,
+      "xlsx_size_mb": 8.95,
+      "csv_size_mb": 32.61,
+      "delivery_verified": true,
+      "reconciled_with_sqlite": true,
+      "rss_start_mb": 98.8,
+      "peak_rss_mb": 227.3,
+      "rss_delta_mb": 128.6,
+      "expected_spec": {
+        "total_input_rows": 160000,
+        "expected_valid": 156800,
+        "expected_duplicates": 3200,
+        "expected_invalid": 0
+      }
+    }
+  ],
+  "interrupted_import_recovery": {
+    "file_rows": 6250,
+    "paused_after_rows": 4000,
+    "saved_before_pause": 3920,
+    "rows_skipped_on_resume": 4000,
+    "rows_read_after_resume": 2250,
+    "records_inserted_after_resume": 2205,
+    "final_sqlite_records": 6125,
+    "resume_elapsed_ms": 344.1,
+    "zero_resume_duplicates_verified": true
+  }
+}

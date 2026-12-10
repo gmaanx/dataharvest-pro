@@ -111,6 +111,12 @@ class QualityReport(BaseModel):
     cross_url_duplicates: int
     # Completeness, 5-state availability vs failure, & non-identifying geographic aggregates
     overall_field_completeness: float
+    per_column_completeness: dict[str, float] = Field(default_factory=dict)
+    schema_compliance_rate: float = 1.0
+    processing_errors_count: int = 0
+    processing_error_samples: list[str] = Field(default_factory=list)
+    exported_records_count: int | None = None
+    reconciliation_summary: dict[str, Any] = Field(default_factory=dict)
     total_suspicious_records: int
     suspicious_flag_counts: dict[str, int]
     field_availability: FieldAvailabilitySummary = Field(default_factory=FieldAvailabilitySummary)
@@ -123,40 +129,48 @@ class QualityReport(BaseModel):
 
     def to_customer_narrative(self) -> dict[str, str]:
         """Plain-English 6-part explanation required for non-technical customer confidence."""
-        uncollected = self.pages_failed + self.pages_policy_blocked
+        uncollected = self.pages_failed + self.pages_policy_blocked + self.processing_errors_count
         audit_note = (
             f"{self.accuracy_audit.audited_records:,} records were verified ({self.accuracy_audit.audit_mode}) "
             f"with {(self.accuracy_audit.measured_record_accuracy or 0.0) * 100:.2f}% exact record match."
             if self.accuracy_audit.audited_records > 0
-            else "No independent source or ground-truth audit has been run yet on this dataset."
+            else (
+                "No independent source or ground-truth audit has been run yet on this dataset. "
+                "Format validation verifies schema and data-type compliance only — it does not prove factual accuracy."
+            )
         )
         uncertain_items: list[str] = []
         if self.accuracy_audit.audited_records == 0:
-            uncertain_items.append("Full-dataset semantic accuracy has not yet been sample-audited against live pages.")
+            uncertain_items.append(
+                "Format validation does not verify independent factual accuracy; sample auditing against original sources is recommended."
+            )
         elif self.accuracy_audit.audit_mode.endswith("sample"):
             uncertain_items.append(
                 f"Accuracy was measured on a random sample of {self.accuracy_audit.audited_records:,} records rather than all {self.total_valid_records:,} records."
             )
         if self.total_expected_records is None:
-            uncertain_items.append("Total upstream website inventory count is unknown, so exact percentage coverage cannot be guaranteed.")
+            uncertain_items.append("Total upstream inventory count is unknown, so exact percentage coverage cannot be guaranteed.")
         if uncollected > 0:
-            uncertain_items.append(f"{uncollected:,} pages could not be collected due to errors or website access rules.")
+            uncertain_items.append(
+                f"{uncollected:,} pages/rows could not be processed due to errors, malformed input, or access rules."
+            )
         if not uncertain_items:
             uncertain_items.append("All discovered pages were collected, validated, and verified against reference data.")
 
         return {
             "what_was_collected": (
-                f"Processed {self.pages_succeeded:,} of {self.pages_attempted:,} attempted pages "
+                f"Processed {self.pages_succeeded:,} of {self.pages_attempted:,} attempted batches/pages "
                 f"(plus {self.pages_not_modified:,} unchanged cached pages)."
             ),
             "what_was_validated": (
                 f"{self.total_valid_records:,} unique records passed required-field and data-type checks "
-                f"({self.overall_field_completeness * 100:.1f}% overall field completeness; "
+                f"({self.schema_compliance_rate * 100:.1f}% schema compliance; "
+                f"{self.overall_field_completeness * 100:.1f}% overall field completeness; "
                 f"{self.total_suspicious_records:,} records carry non-fatal placeholder/anomaly notes)."
             ),
             "what_could_not_be_collected": (
-                f"{self.pages_failed:,} pages failed after retries and {self.pages_policy_blocked:,} pages were skipped "
-                f"to respect robots.txt, login, or anti-bot restrictions."
+                f"{self.pages_failed:,} pages failed after retries, {self.pages_policy_blocked:,} pages were skipped "
+                f"to respect robots.txt/access rules, and {self.processing_errors_count:,} malformed-input processing errors occurred."
             ),
             "what_was_excluded": (
                 f"{self.duplicates_skipped:,} duplicate record appearances (including {self.cross_url_duplicates:,} cross-URL duplicates) "
@@ -189,20 +203,23 @@ class QualityReport(BaseModel):
             "## 1. Operational Extraction vs. Measured Accuracy",
             "",
             "> **Metric Distinction**: *Extraction Success Rate* measures HTTP fetch and parser execution reliability. "
-            "*Measured Accuracy* measures verified semantic correctness of stored fields against source/ground truth.",
+            "*Schema Compliance* measures structural and data-type validation only — passing format validation does **not** "
+            "establish independent factual accuracy. *Measured Accuracy* requires verification against source pages or ground truth.",
             "",
             "| Metric | Value | Notes |",
             "|---|---|---|",
-            f"| **Extraction Success Rate** | `{esr_str}` | `{self.pages_succeeded:,} / {self.pages_attempted:,}` pages fetched & parsed |",
+            f"| **Extraction Success Rate** | `{esr_str}` | `{self.pages_succeeded:,} / {self.pages_attempted:,}` pages/batches succeeded |",
+            f"| **Schema Compliance Rate** | `{self.schema_compliance_rate * 100:.2f}%` | Format & required-field validation only (not factual accuracy) |",
             f"| **Measured Record Accuracy** | `{rec_acc}` | Mode: `{self.accuracy_audit.audit_mode}` (`{self.accuracy_audit.exact_record_matches:,} / {self.accuracy_audit.audited_records:,}` records) |",
             f"| **Measured Field Accuracy** | `{fld_acc}` | `{self.accuracy_audit.matching_fields:,} / {self.accuracy_audit.total_fields_compared:,}` fields exact match |",
             f"| **Overall Coverage Rate** | `{cov_str}` | `{self.total_valid_records:,}` valid unique records |",
             f"| **Overall Field Completeness** | `{self.overall_field_completeness * 100:.2f}%` | Non-null, non-placeholder field population |",
             f"| **Duplicates Skipped** | `{self.duplicates_skipped:,}` | Cross-URL duplicates: `{self.cross_url_duplicates:,}` |",
             f"| **Quarantined / Rejected Records** | `{self.rejected_records_count:,}` | Failed schema/required-field validation |",
+            f"| **Processing Errors** | `{self.processing_errors_count:,}` | Malformed rows, broken files, or unrecoverable page errors |",
             f"| **Records with Suspicious Flags** | `{self.total_suspicious_records:,}` | Flagged without fabricating values |",
             "",
-            "## 2. Per-Site Coverage & Completeness",
+            "## 2. Source Distribution & Coverage",
             "",
             "| Site ID | Valid Records | Expected | Coverage | Completeness | Suspicious Records |",
             "|---|---:|---:|---:|---:|---:|",
@@ -213,6 +230,30 @@ class QualityReport(BaseModel):
             lines.append(
                 f"| `{s.site_id}` | {s.unique_valid_records:,} | {s_exp} | {s_cov} | "
                 f"{s.overall_completeness * 100:.2f}% | {s.suspicious_records_count:,} |"
+            )
+
+        if self.per_column_completeness:
+            lines.extend(["", "## 2b. Per-Column Completeness", "", "| Column | Populated Rate | Missing / Empty Rate |", "|---|---:|---:|"])
+            for col_name, ratio in self.per_column_completeness.items():
+                lines.append(f"| `{col_name}` | `{ratio * 100:.2f}%` | `{(1.0 - ratio) * 100:.2f}%` |")
+
+        if self.reconciliation_summary:
+            rc = self.reconciliation_summary
+            lines.extend(
+                [
+                    "",
+                    "## 2c. Import / Extraction & Export Reconciliation",
+                    "",
+                    "| Stage | Count |",
+                    "|---|---:|",
+                    f"| Total Input Records Seen | {int(rc.get('total_input_records', 0)):,} |",
+                    f"| Valid Unique Records Stored | {int(rc.get('valid_records', self.total_valid_records)):,} |",
+                    f"| Invalid / Rejected Records | {int(rc.get('invalid_records', self.rejected_records_count)):,} |",
+                    f"| Duplicates Skipped | {int(rc.get('duplicates_skipped', self.duplicates_skipped)):,} |",
+                    f"| Processing / Parse Errors | {int(rc.get('processing_errors', self.processing_errors_count)):,} |",
+                    f"| Exported / Delivered Records | {f'{self.exported_records_count:,}' if self.exported_records_count is not None else 'Pending export'} |",
+                    f"| Reconciliation Status | `{'RECONCILED' if rc.get('reconciled_ok', True) else 'DISCREPANCY_DETECTED'}` |",
+                ]
             )
 
         if self.suspicious_flag_counts:
@@ -552,6 +593,10 @@ class QualityAnalyzer:
         self,
         run_id: str | None = None,
         audit_summary: AuditSummary | None = None,
+        *,
+        processing_errors_count: int = 0,
+        processing_error_samples: list[str] | None = None,
+        exported_records_count: int | None = None,
     ) -> QualityReport:
         """Compute full completeness, coverage, anomaly, and extraction success report."""
         run_row = self.storage.get_run(run_id) if run_id else self.storage.get_latest_run()
@@ -662,6 +707,33 @@ class QualityAnalyzer:
             else 0.0
         )
 
+        # Compute aggregate per-column completeness across all configured sites in declaration order
+        col_pop_totals: dict[str, int] = {}
+        col_row_totals: dict[str, int] = {}
+        for sid, sc in self.sites_by_id.items():
+            cnt = site_record_counts.get(sid, 0)
+            for f in sc.fields:
+                col_pop_totals[f.name] = col_pop_totals.get(f.name, 0) + site_field_nonnull[sid][f.name]
+                col_row_totals[f.name] = col_row_totals.get(f.name, 0) + cnt
+        per_column_comp: dict[str, float] = {
+            fname: (round(col_pop_totals[fname] / col_row_totals[fname], 6) if col_row_totals[fname] > 0 else 0.0)
+            for fname in col_row_totals
+        }
+
+        schema_denom = total_valid + rejected_cnt
+        schema_compliance = round(total_valid / schema_denom, 6) if schema_denom > 0 else 1.0
+        total_input_seen = total_valid + rejected_cnt + dups_skipped + processing_errors_count
+        reconciled_ok = (exported_records_count is None) or (exported_records_count == total_valid)
+        reconciliation_summary = {
+            "total_input_records": total_input_seen,
+            "valid_records": total_valid,
+            "invalid_records": rejected_cnt,
+            "duplicates_skipped": dups_skipped,
+            "processing_errors": processing_errors_count,
+            "exported_records": exported_records_count,
+            "reconciled_ok": reconciled_ok,
+        }
+
         recon_rows = [
             r
             for r in self.storage.get_source_reconciliation(effective_run_id)
@@ -704,6 +776,12 @@ class QualityAnalyzer:
             duplicates_skipped=dups_skipped,
             cross_url_duplicates=cross_dups,
             overall_field_completeness=overall_comp,
+            per_column_completeness=per_column_comp,
+            schema_compliance_rate=schema_compliance,
+            processing_errors_count=processing_errors_count,
+            processing_error_samples=list((processing_error_samples or [])[:25]),
+            exported_records_count=exported_records_count,
+            reconciliation_summary=reconciliation_summary,
             total_suspicious_records=total_susp,
             suspicious_flag_counts=flag_category_counts,
             field_availability=field_avail,

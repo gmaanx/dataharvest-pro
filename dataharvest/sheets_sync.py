@@ -434,7 +434,11 @@ class GoogleSheetsSynchronizer:
         overall_start = time.perf_counter()
         report = FullSyncReport(spreadsheet_id=spreadsheet_id)
 
-        tab_names = [s.effective_sheet_tab() for s in self.sites_by_id.values()]
+        tab_names = [
+            (self.sheets_config.target_worksheet_name or s.effective_sheet_tab())
+            for s in self.sites_by_id.values()
+        ]
+        tab_names = list(dict.fromkeys(tab_names))
         if quality_summary_rows is not None:
             tab_names.append(self.sheets_config.summary_tab_name)
 
@@ -631,7 +635,7 @@ class GoogleSheetsSynchronizer:
         spreadsheet_id: str,
         run_id: str | None = None,
     ) -> SiteSyncResult:
-        base_tab = site_cfg.effective_sheet_tab()
+        base_tab = (self.sheets_config.target_worksheet_name or "").strip() or site_cfg.effective_sheet_tab()
         site_start = time.perf_counter()
         result = SiteSyncResult(site_id=site_cfg.site_id, sheet_tab=base_tab)
 
@@ -726,22 +730,32 @@ class GoogleSheetsSynchronizer:
             for tname, (start_r, rows_buf) in appends_by_tab.items():
                 value_ranges.append({"range": f"'{tname}'!A{start_r}", "values": rows_buf})
 
+            # Payload-aware batch splitting so wide text rows never exceed Google Sheets API request byte limits
+            payload_chunks = _split_value_ranges_by_payload_bytes(
+                value_ranges,
+                max_bytes=self.sheets_config.max_batch_payload_bytes,
+            )
+
             # Persist IN_FLIGHT ledger entries BEFORE executing remote network write
             self.storage.stage_sync_ledger_inflight(spreadsheet_id, ledger_stage)
 
+            b_retries = 0
             try:
-                _, b_retries = self._call_with_backoff(
-                    self._write_or_reconcile_batch,
-                    site_cfg,
-                    spreadsheet_id,
-                    value_ranges,
-                    tab_indices,
-                    headers,
-                    key_col_letter,
-                    key_field_name,
-                    result,
-                    is_write=True,
-                )
+                for chunk_ranges in payload_chunks:
+                    _, c_retries = self._call_with_backoff(
+                        self._write_or_reconcile_batch,
+                        site_cfg,
+                        spreadsheet_id,
+                        chunk_ranges,
+                        tab_indices,
+                        headers,
+                        key_col_letter,
+                        key_field_name,
+                        result,
+                        is_write=True,
+                    )
+                    b_retries += c_retries
+                    result.batches_sent += 1
             except Exception as exc:
                 b_dur = (time.perf_counter() - batch_start) * 1000.0
                 self.storage.record_sync_batch_audit(
@@ -774,7 +788,6 @@ class GoogleSheetsSynchronizer:
             result.rows_appended += b_appended
             result.rows_updated += b_updated
             result.retries_used += b_retries
-            result.batches_sent += 1
 
         result.duration_ms = (time.perf_counter() - site_start) * 1000.0
         return result
@@ -802,6 +815,73 @@ class GoogleSheetsSynchronizer:
                 if not still_inflight:
                     return reconciled
             raise
+
+
+def _estimate_row_bytes(row: list[Any]) -> int:
+    total = 8
+    for cell in row:
+        if isinstance(cell, str):
+            total += len(cell.encode("utf-8", errors="ignore")) + 4
+        else:
+            total += 12
+    return total
+
+
+def _split_value_ranges_by_payload_bytes(
+    value_ranges: list[dict[str, Any]],
+    max_bytes: int = 2_000_000,
+) -> list[list[dict[str, Any]]]:
+    """Split Google Sheets value_ranges cleanly so each API request stays under max_bytes."""
+    if not value_ranges:
+        return []
+
+    chunks: list[list[dict[str, Any]]] = []
+    current_chunk: list[dict[str, Any]] = []
+    current_bytes = 0
+
+    for entry in value_ranges:
+        rng = str(entry["range"])
+        values: list[list[Any]] = entry.get("values", [])
+        if not values:
+            continue
+
+        m = _A1_RANGE_RE.match(rng)
+        if not m or len(values) == 1:
+            entry_bytes = sum(_estimate_row_bytes(r) for r in values) + 48
+            if current_chunk and (current_bytes + entry_bytes) > max_bytes:
+                chunks.append(current_chunk)
+                current_chunk = []
+                current_bytes = 0
+            current_chunk.append(entry)
+            current_bytes += entry_bytes
+            continue
+
+        tab = m.group("tab")
+        row_cursor = int(m.group("start_row"))
+        buf_rows: list[list[Any]] = []
+        buf_start = row_cursor
+
+        for r_vals in values:
+            r_bytes = _estimate_row_bytes(r_vals)
+            if (current_bytes + r_bytes) > max_bytes and (buf_rows or current_chunk):
+                if buf_rows:
+                    current_chunk.append({"range": f"'{tab}'!A{buf_start}", "values": buf_rows})
+                    buf_rows = []
+                    buf_start = row_cursor
+                if current_chunk:
+                    chunks.append(current_chunk)
+                    current_chunk = []
+                    current_bytes = 0
+            buf_rows.append(r_vals)
+            current_bytes += r_bytes
+            row_cursor += 1
+
+        if buf_rows:
+            current_chunk.append({"range": f"'{tab}'!A{buf_start}", "values": buf_rows})
+
+    if current_chunk:
+        chunks.append(current_chunk)
+    return chunks
 
 
 def _format_sheet_row(

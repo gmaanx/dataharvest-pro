@@ -2,7 +2,7 @@
 
 - **Command Executed**: `.\.venv\Scripts\pytest.exe -v`
 - **Runtime**: Python `3.12.0` (`pytest 9.2.0`, `PySide6 6.12.1`, `Playwright`, `Scrapy`, `Selectolax 1.0.2`, `SQLite WAL`)
-- **Result**: **`30 passed, 0 failed` in `122.40s`**
+- **Result**: **`36 passed, 0 failed` in `124.37s`**
 
 ---
 
@@ -31,6 +31,12 @@
 | `tests/test_phase4_live_integration.py` | `test_geographic_coverage_aggregates_and_unavailable_vs_failure_distinction` | Verifies non-identifying `City` aggregate geographic coverage (zero PII) and explicit 5-state unavailable vs. extraction-failure reporting | **PASSED** |
 | `tests/test_phase4_live_integration.py` | `test_desktop_preflight_screen_blocks_restricted_or_unauthenticated_production_runs` | Verifies Screen 5 never fakes green connection without credentials and Screen 6 Preflight Gate blocks launch on restricted/unauthenticated production setups | **PASSED** |
 | `tests/test_phase4_live_integration.py` | `test_live_https_extraction_authorized_public_sources_14col_schema_and_sheets_discovery` | Executes real live HTTPS extraction from `books.toscrape.com` & `api.openbrewerydb.org` mapped into exact 14 client columns + live Google Sheets API v4 TLS discovery | **PASSED** |
+| `tests/test_phase5_intake_and_delivery.py` | `test_universal_multi_format_importer_and_edge_cases` | Streams semicolon/BOM/cp1252/jagged CSV, multi-sheet XLSX, wrapped JSON, JSONL with corrupt line isolation, and empty/corrupt/binary files | **PASSED** |
+| `tests/test_phase5_intake_and_delivery.py` | `test_interrupted_import_checkpointed_resume_and_reconciliation` | Mid-file checkpointed pause/resume with zero resume duplicates and exact SQLite + `QualityReport` reconciliation | **PASSED** |
+| `tests/test_phase5_intake_and_delivery.py` | `test_schema_mapping_presets_normalization_and_pii_safeguard` | Auto-mapping, reusable JSON preset persistence, non-fabrication of empty values, and real-PII blocking | **PASSED** |
+| `tests/test_phase5_intake_and_delivery.py` | `test_sheets_worksheet_selection_and_payload_aware_batching` | `target_worksheet_name` selection/creation, payload-byte batch splitting under 20 KB cap, and idempotent re-sync | **PASSED** |
+| `tests/test_phase5_intake_and_delivery.py` | `test_verified_delivery_package_and_production_purity_guard` | 7-artifact verified delivery package (XLSX, CSV, 4 MD reports, SHA-256 manifest), independent verification, formula safety, and `mock_*` purity check | **PASSED** |
+| `tests/test_phase5_intake_and_delivery.py` | `test_desktop_e2e_import_mapping_quality_worksheet_and_verified_delivery` | Full PySide6 desktop intake -> preview -> mapping -> `ImportRunWorker` -> quality review -> worksheet selection -> verified delivery workflow | **PASSED** |
 | `tests/test_resilience_crash_pause_network.py` | `test_network_interruptions_and_rate_limits_recover_100_percent` | 100% recovery across transient TCP resets, 503s, and 429 `Retry-After` | **PASSED** |
 | `tests/test_resilience_crash_pause_network.py` | `test_process_crash_recovery_and_incremental_etag_304` | Recovers abandoned `IN_PROGRESS` leases and skips unchanged pages via HTTP `304 Not Modified` | **PASSED** |
 | `tests/test_resilience_crash_pause_network.py` | `test_pause_and_resume_lifecycle_controls` | Verifies external `PAUSE` / `RUN` / `STOP` control state machine | **PASSED** |

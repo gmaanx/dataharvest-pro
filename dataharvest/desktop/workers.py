@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
+import threading
 from typing import Any, Callable, Coroutine
 
 from PySide6.QtCore import QThread, Signal
 
 from dataharvest.config import PlatformConfig
+from dataharvest.importer import ImportRunSummary, UniversalDataImporter
+from dataharvest.mapping import SchemaMappingPreset
 from dataharvest.pipeline import ExtractionPipeline, PipelineRunSummary
+from dataharvest.storage import StorageEngine
 
 
 class AsyncServiceWorker(QThread):
@@ -78,3 +83,53 @@ class ExtractionRunWorker(QThread):
             self.completed.emit(summary)
         except Exception as exc:
             self.failed.emit(exc)
+
+
+class ImportRunWorker(QThread):
+    """Streams, maps, validates, and commits local CSV/XLSX/JSON/JSONL files into SQLite WAL off the UI thread."""
+
+    progress_updated = Signal(object)  # dict
+    completed = Signal(object)  # ImportRunSummary
+    failed = Signal(object)  # Exception
+
+    def __init__(
+        self,
+        db_path: str | Path,
+        file_paths: list[str | Path],
+        preset: SchemaMappingPreset,
+        *,
+        run_id: str | None = None,
+        worksheet_overrides: dict[str, str] | None = None,
+        resume: bool = True,
+        parent: Any = None,
+    ) -> None:
+        super().__init__(parent)
+        self.db_path = Path(db_path)
+        self.file_paths = [Path(p) for p in file_paths]
+        self.preset = preset
+        self.run_id = run_id
+        self.worksheet_overrides = dict(worksheet_overrides or {})
+        self.resume = resume
+        self._cancel_event = threading.Event()
+
+    def request_pause(self) -> None:
+        self._cancel_event.set()
+
+    def run(self) -> None:
+        storage = StorageEngine(self.db_path)
+        try:
+            importer = UniversalDataImporter(storage=storage, batch_size=2000)
+            summary = importer.import_files(
+                file_paths=self.file_paths,
+                preset=self.preset,
+                run_id=self.run_id,
+                worksheet_overrides=self.worksheet_overrides,
+                resume=self.resume,
+                progress_callback=lambda payload: self.progress_updated.emit(payload),
+                cancel_check=self._cancel_event.is_set,
+            )
+            self.completed.emit(summary)
+        except Exception as exc:
+            self.failed.emit(exc)
+        finally:
+            storage.close()

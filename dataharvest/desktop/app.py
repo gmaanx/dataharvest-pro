@@ -134,6 +134,20 @@ def capture_all_visual_qa_screenshots(shots_dir: Path) -> list[Path]:
         _snap("02_add_websites.png")
         vm.websites.pop()  # remove illustrative restricted entry before remaining workflow shots
 
+        # 2b. Universal Data Intake, Preview & Schema Mapping Screen
+        sample_csv = tmp / "authorized_businesses_sample.csv"
+        sample_csv.write_text(
+            "source_site,city,listing_url,business_name,homepage,category,date\n"
+            "Open Business Directory,Austin,https://dir.example.org/b/1,Austin Coffee Roasters,https://roasters.example.org,Cafe | TX,2026-12-10\n"
+            "Open Business Directory,Denver,https://dir.example.org/b/2,Mile High Bakery,https://bakery.example.org,Bakery | CO,2026-12-10\n"
+            "Open Business Directory,Seattle,https://dir.example.org/b/3,Emerald Bookshop,,Books | WA,2026-12-10\n",
+            encoding="utf-8",
+        )
+        import_screen = window._screens["import_data"]
+        import_screen.add_files([sample_csv])  # type: ignore[attr-defined]
+        window.navigate_to("import_data", animate=False)
+        _snap("02b_import_data.png")
+
         # 3. Screen 3 — Configure Extraction
         window.navigate_to("configure_fields", animate=False)
         _snap("03_configure_extraction.png")

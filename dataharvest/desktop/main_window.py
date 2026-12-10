@@ -33,6 +33,7 @@ from dataharvest.desktop.screens_execution import (
     ExtractionProgressScreen,
     ResultsReviewScreen,
 )
+from dataharvest.desktop.screens_intake import ImportDataScreen
 from dataharvest.desktop.screens_setup import (
     AddWebsitesScreen,
     ConfigureExtractionScreen,
@@ -54,6 +55,7 @@ from dataharvest.pipeline import PipelineRunSummary
 
 _BACK_MAP = {
     "add_websites": "welcome",
+    "import_data": "welcome",
     "configure_fields": "add_websites",
     "preview": "configure_fields",
     "destination": "preview",
@@ -163,6 +165,7 @@ class MainWindow(QMainWindow):
                 on_resume_run=self.resume_existing_run_by_id,
             ),
             "add_websites": AddWebsitesScreen(vm=self.vm, on_show_diagnostics=self.show_diagnostics_dialog),
+            "import_data": ImportDataScreen(vm=self.vm, on_show_diagnostics=self.show_diagnostics_dialog),
             "configure_fields": ConfigureExtractionScreen(
                 vm=self.vm,
                 on_show_diagnostics=self.show_diagnostics_dialog,
@@ -230,6 +233,12 @@ class MainWindow(QMainWindow):
     def _go_back(self) -> None:
         if self._current_screen_key in {"explorer", "history", "settings"}:
             self.navigate_to(self._previous_workflow_key or "welcome")
+            return
+        if self._current_screen_key == "results" and self.vm.is_import_workflow:
+            self.navigate_to("import_data")
+            return
+        if self._current_screen_key == "destination" and self.vm.is_import_workflow:
+            self.navigate_to("results")
             return
         prev = _BACK_MAP.get(self._current_screen_key, "welcome")
         self.navigate_to(prev)
@@ -364,7 +373,11 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        worker_running = self._run_worker is not None and self._run_worker.isRunning()
+        import_screen: ImportDataScreen = self._screens["import_data"]  # type: ignore[assignment]
+        worker_running = (
+            (self._run_worker is not None and self._run_worker.isRunning())
+            or import_screen.is_import_running()
+        )
         if not self._force_close and (worker_running or self.vm.is_extraction_active()):
             dlg = QDialog(self)
             dlg.setWindowTitle("Pause and exit?")
@@ -402,6 +415,7 @@ class MainWindow(QMainWindow):
                 return
 
             self.vm.pause_active_run()
+            import_screen.request_pause_if_running()
             if self._run_worker is not None and self._run_worker.isRunning():
                 self.vm.stop_active_run()
                 self._run_worker.wait(3000)

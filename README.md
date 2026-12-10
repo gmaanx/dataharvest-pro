@@ -20,8 +20,11 @@
   - Preserves the client's exact 14-column schema and column order (`Source Website`, `City`, `Profile URL`, `Name`, `Email`, `Phone Number`, `Personal Website`, `OnlyFans Link`, `OnlyFans Likes`, `Instagram Link`, `Instagram Followers`, `Other Social Links`, `Other Profile Data`, `Date Scraped`), verified across **70,000 synthetic rows (`980,000 / 980,000` verified cells)**.
 - **5-State Data Integrity & Non-Fabrication Guarantee**:
   - Explicitly classifies every field as `present`, `missing`, `unavailable` (`Private`, `Unavailable`, `N/A`, `TBD`), `invalid` (malformed optional values safely cleared without fabricating data), or `failed` (isolated sub-parser failure), and reconciles `processed == inserted + updated + skipped_duplicate + failed_validation` per source in SQLite WAL.
-- **Idempotent Google Sheets Sync, Quota Guard & Fail-Safe Local Exports**:
-  - Supports exact 14-column worksheet headers (`A..N`), sliding-window per-minute write quota pacing, remote key-column reconciliation (`Profile URL` / `record_uid` via `sync_ledger`) surviving ambiguous connection drops with `0.00%` duplicate rows, formula-injection sanitization (`=`, `+`, `-`, `@`), and automatic `.xlsx` / `.csv` fail-safe exports so zero records are lost if Google Sheets is unreachable.
+- **Universal Streaming Data Intake, Schema Mapping & Verified Delivery Packages (Phase 5)**:
+  - Drag-and-drop multi-file importer supporting **CSV, TSV, XLSX (multi-sheet), JSON, and JSONL** with automatic encoding/delimiter/header/type detection, sample preview, reusable JSON mapping presets, restricted-PII safeguards, and checkpointed pause/resume (`6,526–6,821 rows/sec` across `1k`–`160k` records).
+  - Generates an independently verified **7-artifact Delivery Package** (`final_verified_spreadsheet.xlsx`, `backup_records.csv`, `DATA_QUALITY_REPORT.md`, `COVERAGE_SUMMARY.md`, `PROCESSING_SUMMARY.md`, `KNOWN_LIMITATIONS.md`, and `delivery_manifest.json` with SHA-256 checksums, post-write row/column checks, and production-purity validation).
+- **Idempotent Google Sheets Sync, Worksheet Selection, Payload Batching & Fail-Safe Local Exports**:
+  - Supports exact 14-column worksheet headers (`A..N`), guided **Target worksheet** selection/creation, payload-byte & row-count batch chunking, sliding-window per-minute write quota pacing, remote key-column reconciliation (`Profile URL` / `record_uid` via `sync_ledger`) surviving ambiguous connection drops with `0.00%` duplicate rows, formula-injection sanitization (`=`, `+`, `-`, `@`), and automatic verified local fallback packages so zero records are lost if Google Sheets is unavailable.
 
 ---
 
@@ -31,6 +34,7 @@
 |---|---|
 | **Welcome (First-Run Empty State)** | ![Welcome Empty](docs/screenshots/01_welcome_empty.png) |
 | **Add Websites & Policy Check** | ![Add Websites](docs/screenshots/02_add_websites.png) |
+| **Universal Data Intake, Preview & Schema Mapping** | ![Import Data](docs/screenshots/02b_import_data.png) |
 | **Assisted Field Configuration & 14-Column Preset** | ![Configure Fields](docs/screenshots/03_configure_extraction.png) |
 | **Live Representative Data Preview** | ![Data Preview](docs/screenshots/04_data_preview.png) |
 | **Guided Output Destination** | ![Output Destination](docs/screenshots/05_output_destination.png) |
@@ -54,6 +58,7 @@
   - Multi-Source Product Catalog Sample: [`examples/example_output_spreadsheet.xlsx`](examples/example_output_spreadsheet.xlsx) & [`examples/demo_dataset_sample.csv`](examples/demo_dataset_sample.csv)
 
 ### Engineering, Benchmarks & Acceptance Reports
+- [Phase 5 Data Intake & Delivery Readiness Report (`PHASE5_DELIVERY_READINESS_REPORT.md`)](PHASE5_DELIVERY_READINESS_REPORT.md)
 - [Phase 4 Live Integration & Production Validation Report (`LIVE_INTEGRATION_REPORT.md`)](LIVE_INTEGRATION_REPORT.md)
 - [Client 14-Column Schema & 70,000-Row Acceptance Report (`docs/CLIENT_SCHEMA_ACCEPTANCE_REPORT.md`)](docs/CLIENT_SCHEMA_ACCEPTANCE_REPORT.md)
 - [Multi-Scale Performance Benchmark Report — 1k / 10k / 70k / 160k Pages & Before/After Comparison (`docs/BENCHMARK_REPORT.md`)](docs/BENCHMARK_REPORT.md)
@@ -78,11 +83,12 @@ py -3.12 -m venv .venv
 # 3. Launch directly in Interactive Synthetic Demo Mode (no credentials or external traffic)
 .\.venv\Scripts\python.exe run_desktop.py --demo
 
-# 4. Run full automated Pytest suite (25 unit, integration, desktop, fault-tolerance & 70k acceptance tests)
+# 4. Run full automated Pytest suite (36 unit, integration, intake, desktop, fault-tolerance & 70k acceptance tests)
 .\.venv\Scripts\pytest.exe -v
 
-# 5. Run reproducible multi-scale benchmarks (1,000 / 10,000 / 70,000 / 160,000 pages)
+# 5. Run reproducible multi-scale benchmarks (1k–160k web crawl & 1k–160k intake/delivery)
 .\.venv\Scripts\python.exe scripts/benchmark_phase3_scale.py --scales 1000,10000,70000,160000
+.\.venv\Scripts\python.exe scripts/benchmark_phase5_intake.py
 
 # 6. Build portable Windows executable (dist\DataHarvestPro\DataHarvestPro.exe) & install shortcuts
 .\.venv\Scripts\python.exe packaging/build_windows.py

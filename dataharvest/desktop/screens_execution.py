@@ -363,7 +363,8 @@ class ResultsReviewScreen(CenteredStage):
         self.metrics_card.body_layout.addLayout(self.grid)
 
         self.distinction_note = QLabel(
-            "Note: Processed page count reflects network collection, while Audited accuracy reflects verified field matches against source pages."
+            "Note: Schema validation confirms structural/type compliance only — not independent factual accuracy. "
+            "Missing/unavailable source fields remain empty (never fabricated), separate from malformed records and processing errors."
         )
         self.distinction_note.setWordWrap(True)
         self.distinction_note.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 12px;")
@@ -372,8 +373,11 @@ class ResultsReviewScreen(CenteredStage):
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(10)
-        self.deliver_btn = PrimaryButton("Deliver and finish", icon_name="check")
+        self.deliver_btn = PrimaryButton("Deliver and verify package", icon_name="check")
         self.deliver_btn.clicked.connect(self._on_deliver)
+
+        self.destination_btn = SecondaryButton("Output destination", icon_name="sliders")
+        self.destination_btn.clicked.connect(lambda: self.vm.navigate("destination"))
 
         self.retry_failed_btn = SecondaryButton("Retry failed pages", icon_name="refresh")
         self.retry_failed_btn.clicked.connect(self._on_retry_failed)
@@ -382,6 +386,7 @@ class ResultsReviewScreen(CenteredStage):
         self.audit_btn.clicked.connect(self._run_sample_audit)
 
         btn_row.addWidget(self.deliver_btn)
+        btn_row.addWidget(self.destination_btn)
         btn_row.addWidget(self.retry_failed_btn)
         btn_row.addWidget(self.audit_btn)
         btn_row.addStretch(1)
@@ -421,13 +426,18 @@ class ResultsReviewScreen(CenteredStage):
         else:
             acc_str = "Not yet audited — click Verify random sample"
 
+        fa = rep.field_availability
+        missing_cells = fa.missing_fields + fa.unavailable_fields
+        malformed_summary = f"{rep.rejected_records_count:,} rejected rows · {fa.invalid_fields:,} invalid cells cleared"
+        proc_errors_summary = f"{rep.pages_failed:,} failed pages · {rep.processing_errors_count:,} import/parse errors"
+
         stats = [
-            ("Successfully processed pages", f"{rep.pages_succeeded:,} of {rep.pages_attempted:,} attempted"),
-            ("Validated unique records", f"{rep.total_valid_records:,}"),
+            ("Validated unique records", f"{rep.total_valid_records:,} ({rep.schema_compliance_rate * 100:.1f}% schema compliant)"),
+            ("Field completeness (avg)", f"{rep.overall_field_completeness * 100:.1f}% · {missing_cells:,} missing/unavailable cells"),
+            ("Malformed / invalid data", malformed_summary),
+            ("Processing / page errors", proc_errors_summary),
             ("Duplicate records removed", f"{rep.duplicates_skipped:,}"),
-            ("Missing required / invalid excluded", f"{rep.rejected_records_count:,}"),
-            ("Failed / restricted pages", f"{rep.pages_failed:,} failed · {rep.pages_policy_blocked:,} policy-restricted"),
-            ("Extraction coverage", cov_str),
+            ("Extraction coverage / destination", f"{cov_str} · {self.vm.destination_type.upper()}"),
             ("Synchronized to Google Sheets", f"{synced_cnt:,} records"),
             ("Audited accuracy", acc_str),
         ]
@@ -441,17 +451,21 @@ class ResultsReviewScreen(CenteredStage):
             k = QLabel(label)
             k.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: 12.5px;")
             v = QLabel(val)
-            v.setFont(theme.make_font(16, QFont.Weight.DemiBold, tabular=True))
+            v.setFont(theme.make_font(14.5, QFont.Weight.DemiBold, tabular=True))
+            v.setWordWrap(True)
             cl.addWidget(k)
             cl.addWidget(v)
             self.grid.addWidget(cell, r, c)
 
         self.retry_failed_btn.setEnabled(rep.pages_failed > 0)
-        if rep.pages_failed > 0:
+        self.audit_btn.setVisible(not self.vm.is_import_workflow)
+        if rep.pages_failed > 0 or rep.processing_errors_count > 0:
             self.alert_card.show_friendly_error(
-                what_happened=f"{rep.pages_failed:,} page(s) could not be reached after automatic retries.",
-                data_safety=f"All {rep.total_valid_records:,} validated records are safe and ready for export.",
-                what_to_do_next="Click Retry failed pages to try only those pages again, or click Deliver & finish to export what was collected.",
+                what_happened=(
+                    f"Detected {rep.pages_failed:,} failed page(s) and {rep.processing_errors_count:,} processing/parse error(s)."
+                ),
+                data_safety=f"All {rep.total_valid_records:,} validated records are safe and reconciled for export.",
+                what_to_do_next="Review details in View full quality report, retry failed pages if applicable, or click Deliver and verify package.",
                 variant="amber",
             )
 
@@ -540,6 +554,9 @@ class CompletionScreen(CenteredStage):
         self.primary_open_btn = PrimaryButton("Open exported file", icon_name="external")
         self.primary_open_btn.clicked.connect(self._open_primary_output)
 
+        self.open_pkg_folder_btn = SecondaryButton("Open delivery folder", icon_name="folder")
+        self.open_pkg_folder_btn.clicked.connect(self._open_delivery_folder)
+
         self.export_fallback_btn = SecondaryButton("Save Excel (.xlsx) copy", icon_name="folder")
         self.export_fallback_btn.clicked.connect(self._save_xlsx_copy)
 
@@ -547,6 +564,7 @@ class CompletionScreen(CenteredStage):
         self.report_btn.clicked.connect(self._on_open_report)
 
         actions.addWidget(self.primary_open_btn)
+        actions.addWidget(self.open_pkg_folder_btn)
         actions.addWidget(self.export_fallback_btn)
         actions.addWidget(self.report_btn)
         actions.addStretch(1)
@@ -586,7 +604,19 @@ class CompletionScreen(CenteredStage):
         self.delivered_num_lbl.setText(f"{total_delivered:,}")
 
         narrative = rep.to_customer_narrative()
+        pkg = self.vm.last_delivery_package
+        pkg_line = ""
+        if pkg is not None:
+            ver_badge = "VERIFIED" if pkg.verified else "VERIFICATION WARNING"
+            pkg_line = (
+                f"• Delivery package ({ver_badge}): {pkg.xlsx_verified_rows:,} XLSX rows & "
+                f"{pkg.csv_verified_rows:,} CSV rows × {len(pkg.expected_columns)} columns + SHA-256 manifest in {pkg.package_dir.name}\n"
+            )
+            self.open_pkg_folder_btn.setVisible(True)
+        else:
+            self.open_pkg_folder_btn.setVisible(False)
         self.narrative_lbl.setText(
+            f"{pkg_line}"
             f"• {narrative['what_was_collected']}\n"
             f"• {narrative['what_was_validated']}\n"
             f"• {narrative['what_was_excluded']}\n"
@@ -614,6 +644,13 @@ class CompletionScreen(CenteredStage):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.vm.exported_file_path)))
         else:
             self.vm.navigate("explorer")
+
+    def _open_delivery_folder(self) -> None:
+        pkg = self.vm.last_delivery_package
+        if pkg is not None and pkg.package_dir.exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(pkg.package_dir)))
+        elif self.vm.exports_dir.exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.vm.exports_dir)))
 
     def _save_xlsx_copy(self) -> None:
         default_file = str(self.vm.exports_dir / f"{self.vm.project_id}_organized.xlsx")

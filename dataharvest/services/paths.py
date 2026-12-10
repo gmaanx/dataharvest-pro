@@ -47,6 +47,12 @@ def get_credentials_vault_dir() -> Path:
     return d
 
 
+def get_presets_dir() -> Path:
+    d = get_app_data_dir() / "presets"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def get_user_settings_path() -> Path:
     return get_app_data_dir() / "user_settings.json"
 

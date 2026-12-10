@@ -114,6 +114,8 @@ class WelcomeScreen(CenteredStage):
         sec_row.setSpacing(10)
         self.new_secondary_btn = SecondaryButton("New extraction", icon_name="plus")
         self.new_secondary_btn.clicked.connect(self._start_fresh)
+        self.import_files_btn = SecondaryButton("Import data files", icon_name="folder")
+        self.import_files_btn.clicked.connect(self._start_import_workflow)
         self.demo_btn = SecondaryButton("Try interactive demo", icon_name="sparkles")
         self.demo_btn.clicked.connect(self._on_start_demo)
         self.history_btn = GhostLinkButton("Previous projects", icon_name="history")
@@ -122,6 +124,7 @@ class WelcomeScreen(CenteredStage):
         self.explorer_btn.clicked.connect(lambda: self.vm.navigate("explorer"))
 
         sec_row.addWidget(self.new_secondary_btn)
+        sec_row.addWidget(self.import_files_btn)
         sec_row.addWidget(self.demo_btn)
         sec_row.addWidget(self.history_btn)
         sec_row.addWidget(self.explorer_btn)
@@ -263,6 +266,11 @@ class WelcomeScreen(CenteredStage):
     def _start_fresh(self) -> None:
         self.vm.start_new_project_draft()
         self.vm.navigate("add_websites")
+
+    def _start_import_workflow(self) -> None:
+        self.vm.start_new_project_draft()
+        self.vm.is_import_workflow = True
+        self.vm.navigate("import_data")
 
     def _handle_primary(self) -> None:
         if self._has_unfinished and self._unfinished_run_id:
@@ -1079,6 +1087,23 @@ class OutputDestinationScreen(CenteredStage):
         sheet_row.addWidget(self.test_conn_btn)
         self.sheets_setup_card.body_layout.addLayout(sheet_row)
 
+        ws_row = QHBoxLayout()
+        ws_lbl = QLabel("Target worksheet:")
+        ws_lbl.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: 12.5px;")
+        self.worksheet_combo = QComboBox()
+        self.worksheet_combo.setEditable(True)
+        self.worksheet_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        if self.worksheet_combo.lineEdit() is not None:
+            self.worksheet_combo.lineEdit().setPlaceholderText(
+                "Auto per-source tab (or select / type a worksheet name to create)"
+            )
+        self.worksheet_combo.currentTextChanged.connect(
+            lambda txt: setattr(self.vm, "target_worksheet_name", txt.strip())
+        )
+        ws_row.addWidget(ws_lbl)
+        ws_row.addWidget(self.worksheet_combo, 1)
+        self.sheets_setup_card.body_layout.addLayout(ws_row)
+
         self.sync_timing_combo = QComboBox()
         self.sync_timing_combo.addItem("Synchronize after extraction completes (Recommended)", False)
         self.sync_timing_combo.addItem("Synchronize continuously during extraction", True)
@@ -1086,6 +1111,19 @@ class OutputDestinationScreen(CenteredStage):
             lambda _: setattr(self.vm, "sync_during_extraction", bool(self.sync_timing_combo.currentData()))
         )
         self.sheets_setup_card.body_layout.addWidget(self.sync_timing_combo)
+
+        self.sheets_guide_section = ExpandableSection("How to get a Google Cloud key and share your sheet")
+        guide_lbl = QLabel(
+            "1. Open Google Cloud Console → APIs & Services → Enable 'Google Sheets API'.\n"
+            "2. Go to IAM & Admin → Service Accounts → Create a Service Account → Keys → Add Key (JSON).\n"
+            "3. Save the downloaded .json file in a private folder on your PC (never commit it to GitHub).\n"
+            "4. Open your target Google Sheet → Share → paste the Service Account client_email as Editor.\n"
+            "5. Select the JSON file above, paste the Sheet URL, and click Test connection to load tabs."
+        )
+        guide_lbl.setWordWrap(True)
+        guide_lbl.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: 12px;")
+        self.sheets_guide_section.content_layout.addWidget(guide_lbl)
+        self.sheets_setup_card.body_layout.addWidget(self.sheets_guide_section)
         self.column_layout.addWidget(self.sheets_setup_card)
 
         self.action_row = PrimaryActionRow(
@@ -1108,6 +1146,7 @@ class OutputDestinationScreen(CenteredStage):
         rb.setChecked(True)
         self.cred_input.setText(self.vm.credentials_path)
         self.sheet_id_input.setText(self.vm.spreadsheet_id)
+        self.worksheet_combo.setCurrentText(self.vm.target_worksheet_name)
         self.sheets_setup_card.setVisible(self.vm.destination_type == "google_sheets")
 
         if self.vm.demo_mode:
@@ -1172,10 +1211,20 @@ class OutputDestinationScreen(CenteredStage):
             if chk.status == "PASS":
                 mode_tag = " (Simulated Demo)" if self.vm.demo_mode else " (Live Google Sheets API v4)"
                 self.sheets_status_pill.set_status("Verified", "success")
+                if chk.existing_tabs:
+                    cur_ws = self.worksheet_combo.currentText().strip()
+                    self.worksheet_combo.blockSignals(True)
+                    self.worksheet_combo.clear()
+                    self.worksheet_combo.addItem("")
+                    for tab_name in chk.existing_tabs:
+                        self.worksheet_combo.addItem(tab_name)
+                    if cur_ws:
+                        self.worksheet_combo.setCurrentText(cur_ws)
+                    self.worksheet_combo.blockSignals(False)
                 self.alert_card.show_friendly_error(
                     what_happened="Connection verified" + mode_tag,
                     data_safety=chk.summary,
-                    what_to_do_next="Click Continue below to run final preflight validation before starting.",
+                    what_to_do_next="Select an existing worksheet or type a new tab name, then click Continue.",
                     variant="success",
                 )
             else:
@@ -1203,7 +1252,11 @@ class OutputDestinationScreen(CenteredStage):
 
     def _save_and_continue(self) -> None:
         self.vm.spreadsheet_id = extract_spreadsheet_id(self.sheet_id_input.text())
-        self.vm.navigate("review")
+        self.vm.target_worksheet_name = self.worksheet_combo.currentText().strip()
+        if self.vm.is_import_workflow:
+            self.vm.navigate("results")
+        else:
+            self.vm.navigate("review")
 
 
 # ======================================================================
