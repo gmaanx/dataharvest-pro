@@ -32,6 +32,8 @@ class StorageEngine:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._conn = self._connect()
+        self._uid_index: dict[str, tuple[str, str]] | None = None
+        self._uid_index_disabled = False
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
@@ -167,6 +169,28 @@ class StorageEngine:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS source_reconciliation (
+                    run_id TEXT NOT NULL,
+                    site_id TEXT NOT NULL,
+                    pages_attempted INTEGER NOT NULL DEFAULT 0,
+                    pages_succeeded INTEGER NOT NULL DEFAULT 0,
+                    pages_failed INTEGER NOT NULL DEFAULT 0,
+                    pages_policy_blocked INTEGER NOT NULL DEFAULT 0,
+                    pages_not_modified INTEGER NOT NULL DEFAULT 0,
+                    records_processed INTEGER NOT NULL DEFAULT 0,
+                    records_inserted INTEGER NOT NULL DEFAULT 0,
+                    records_updated INTEGER NOT NULL DEFAULT 0,
+                    records_skipped_duplicate INTEGER NOT NULL DEFAULT 0,
+                    records_failed_validation INTEGER NOT NULL DEFAULT 0,
+                    fields_present INTEGER NOT NULL DEFAULT 0,
+                    fields_missing INTEGER NOT NULL DEFAULT 0,
+                    fields_unavailable INTEGER NOT NULL DEFAULT 0,
+                    fields_invalid INTEGER NOT NULL DEFAULT 0,
+                    fields_failed INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (run_id, site_id)
+                );
                 """
             )
             cols = {
@@ -176,6 +200,14 @@ class StorageEngine:
             if "structure_warnings_json" not in cols:
                 self._conn.execute(
                     "ALTER TABLE crawl_runs ADD COLUMN structure_warnings_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            rec_cols = {
+                r["name"]
+                for r in self._conn.execute("PRAGMA table_info(records)").fetchall()
+            }
+            if "field_states_json" not in rec_cols:
+                self._conn.execute(
+                    "ALTER TABLE records ADD COLUMN field_states_json TEXT NOT NULL DEFAULT '{}'"
                 )
 
     def close(self) -> None:
@@ -370,6 +402,97 @@ class StorageEngine:
                 (run_id, site_id, pages_processed, records_saved, last_url, json.dumps(state or {}), now_iso),
             )
 
+    def save_checkpoints_batch(
+        self,
+        run_id: str,
+        items: list[tuple[str, int, int, str | None, dict[str, Any] | None]],
+    ) -> None:
+        """Persist multiple (site_id, pages_processed, records_saved, last_url, state) checkpoints in one transaction."""
+        if not items:
+            return
+        now_iso = datetime.now(UTC).isoformat()
+        params = [
+            (run_id, site_id, pages_p, recs_s, last_u, json.dumps(st or {}), now_iso)
+            for site_id, pages_p, recs_s, last_u, st in items
+        ]
+        with self._lock, self._conn:
+            self._conn.executemany(
+                """
+                INSERT INTO checkpoints (run_id, site_id, pages_processed, records_saved, last_url, state_json, saved_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_id, site_id) DO UPDATE SET
+                    pages_processed = excluded.pages_processed,
+                    records_saved = excluded.records_saved,
+                    last_url = COALESCE(excluded.last_url, checkpoints.last_url),
+                    state_json = excluded.state_json,
+                    saved_at = excluded.saved_at
+                """,
+                params,
+            )
+
+    def record_source_page_stats_batch(
+        self,
+        run_id: str,
+        page_deltas: dict[str, tuple[int, int, int, int, int]],
+    ) -> None:
+        """Atomically accumulate per-site (attempted, succeeded, failed, policy_blocked, not_modified) page counts."""
+        if not page_deltas:
+            return
+        now_iso = datetime.now(UTC).isoformat()
+        params = [
+            (run_id, sid, att, suc, fail, blk, nmod, now_iso)
+            for sid, (att, suc, fail, blk, nmod) in page_deltas.items()
+        ]
+        with self._lock, self._conn:
+            self._conn.executemany(
+                """
+                INSERT INTO source_reconciliation (
+                    run_id, site_id, pages_attempted, pages_succeeded, pages_failed,
+                    pages_policy_blocked, pages_not_modified, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_id, site_id) DO UPDATE SET
+                    pages_attempted = source_reconciliation.pages_attempted + excluded.pages_attempted,
+                    pages_succeeded = source_reconciliation.pages_succeeded + excluded.pages_succeeded,
+                    pages_failed = source_reconciliation.pages_failed + excluded.pages_failed,
+                    pages_policy_blocked = source_reconciliation.pages_policy_blocked + excluded.pages_policy_blocked,
+                    pages_not_modified = source_reconciliation.pages_not_modified + excluded.pages_not_modified,
+                    updated_at = excluded.updated_at
+                """,
+                params,
+            )
+
+    def get_source_reconciliation(self, run_id: str | None = None) -> list[dict[str, Any]]:
+        """Return per-source aggregate reconciliation statistics (pages, records, and 5-state field totals)."""
+        with self._lock:
+            if run_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM source_reconciliation WHERE run_id = ? ORDER BY site_id ASC",
+                    (run_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM source_reconciliation ORDER BY updated_at DESC, site_id ASC"
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def _ensure_uid_index_locked(self) -> dict[str, tuple[str, str]] | None:
+        """Lazily load bounded in-memory record_uid -> (content_hash, source_url) index (up to 300k rows)."""
+        if self._uid_index_disabled:
+            return None
+        if self._uid_index is not None:
+            return self._uid_index
+        cnt_row = self._conn.execute("SELECT COUNT(*) AS cnt FROM records").fetchone()
+        total_rows = int(cnt_row["cnt"]) if cnt_row else 0
+        if total_rows > 300_000:
+            self._uid_index_disabled = True
+            return None
+        idx: dict[str, tuple[str, str]] = {}
+        if total_rows > 0:
+            for r in self._conn.execute("SELECT record_uid, content_hash, source_url FROM records"):
+                idx[r["record_uid"]] = (r["content_hash"], r["source_url"])
+        self._uid_index = idx
+        return self._uid_index
+
     def load_checkpoints(self, run_id: str) -> dict[str, dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM checkpoints WHERE run_id = ?", (run_id,)).fetchall()
@@ -388,17 +511,41 @@ class StorageEngine:
         records: list[CanonicalExtractedRecord],
         run_id: str,
     ) -> BatchWriteStats:
-        """Atomically persist a batch of validated/rejected records with exact & cross-URL dedup."""
+        """Atomically persist a batch of validated/rejected records with exact & cross-URL dedup + source reconciliation."""
         stats = BatchWriteStats()
         if not records:
             return stats
 
         valid_candidates: list[CanonicalExtractedRecord] = []
         rejected_rows: list[tuple[Any, ...]] = []
+        # site_id -> [processed, inserted, updated, skipped_dup, failed_val, f_present, f_missing, f_unavail, f_invalid, f_failed]
+        site_recon: dict[str, list[int]] = {}
+
+        def _site_tally(sid: str) -> list[int]:
+            t = site_recon.get(sid)
+            if t is None:
+                t = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+                site_recon[sid] = t
+            return t
 
         for rec in records:
+            tally = _site_tally(rec.site_id)
+            tally[0] += 1
+            for f_state in rec.field_states.values():
+                if f_state == "present":
+                    tally[5] += 1
+                elif f_state == "missing":
+                    tally[6] += 1
+                elif f_state == "unavailable":
+                    tally[7] += 1
+                elif f_state == "invalid":
+                    tally[8] += 1
+                elif f_state == "failed":
+                    tally[9] += 1
+
             if not rec.is_valid or rec.record_uid is None:
                 stats.rejected += 1
+                tally[4] += 1
                 rejected_rows.append(
                     (
                         run_id,
@@ -413,6 +560,7 @@ class StorageEngine:
             else:
                 valid_candidates.append(rec)
 
+        now_iso = datetime.now(UTC).isoformat()
         with self._lock, self._conn:
             if rejected_rows:
                 self._conn.executemany(
@@ -425,106 +573,163 @@ class StorageEngine:
                     rejected_rows,
                 )
 
-            if not valid_candidates:
-                return stats
-
-            candidate_uids = list({r.record_uid for r in valid_candidates if r.record_uid})
-            existing_map: dict[str, tuple[str, str]] = {}
-            for start in range(0, len(candidate_uids), 500):
-                chunk = candidate_uids[start : start + 500]
-                placeholders = ",".join("?" for _ in chunk)
-                rows = self._conn.execute(
-                    f"SELECT record_uid, content_hash, source_url FROM records WHERE record_uid IN ({placeholders})",
-                    chunk,
-                ).fetchall()
-                for row in rows:
-                    existing_map[row["record_uid"]] = (row["content_hash"], row["source_url"])
-
-            inserts: list[tuple[Any, ...]] = []
-            updates: list[tuple[Any, ...]] = []
-
-            for rec in valid_candidates:
-                assert rec.record_uid is not None
-                uid = rec.record_uid
-                prev = existing_map.get(uid)
-                flags_json = json.dumps(rec.suspicious_flags, ensure_ascii=False)
-                has_susp = 1 if rec.suspicious_flags else 0
-                data_json = json.dumps(rec.data, ensure_ascii=False, sort_keys=True)
-
-                if prev is None:
-                    existing_map[uid] = (rec.content_hash, rec.source_url)
-                    stats.inserted += 1
-                    inserts.append(
-                        (
-                            uid,
-                            rec.site_id,
-                            rec.external_id,
-                            rec.source_url,
-                            rec.extracted_at,
-                            rec.extracted_at,
-                            rec.http_status,
-                            1 if rec.rendered_via_js else 0,
-                            data_json,
-                            rec.content_hash,
-                            flags_json,
-                            has_susp,
-                            "PENDING",
-                        )
-                    )
+            if valid_candidates:
+                uid_cache = self._ensure_uid_index_locked()
+                if uid_cache is not None:
+                    existing_map = uid_cache
                 else:
-                    prev_hash, prev_url = prev
-                    if prev_hash == rec.content_hash:
-                        stats.duplicates_skipped += 1
-                        if prev_url != rec.source_url:
-                            stats.cross_url_duplicates += 1
-                    else:
+                    candidate_uids = list({r.record_uid for r in valid_candidates if r.record_uid})
+                    existing_map = {}
+                    for start in range(0, len(candidate_uids), 500):
+                        chunk = candidate_uids[start : start + 500]
+                        placeholders = ",".join("?" for _ in chunk)
+                        rows = self._conn.execute(
+                            f"SELECT record_uid, content_hash, source_url FROM records WHERE record_uid IN ({placeholders})",
+                            chunk,
+                        ).fetchall()
+                        for row in rows:
+                            existing_map[row["record_uid"]] = (row["content_hash"], row["source_url"])
+
+                inserts: list[tuple[Any, ...]] = []
+                updates: list[tuple[Any, ...]] = []
+
+                for rec in valid_candidates:
+                    assert rec.record_uid is not None
+                    uid = rec.record_uid
+                    tally = _site_tally(rec.site_id)
+                    prev = existing_map.get(uid)
+                    flags_json = json.dumps(rec.suspicious_flags, ensure_ascii=False)
+                    fstates_json = json.dumps(rec.field_states, ensure_ascii=False)
+                    has_susp = 1 if rec.suspicious_flags else 0
+                    data_json = json.dumps(rec.data, ensure_ascii=False)
+
+                    if prev is None:
                         existing_map[uid] = (rec.content_hash, rec.source_url)
-                        stats.updated += 1
-                        updates.append(
+                        if uid_cache is not None and len(uid_cache) > 300_000:
+                            self._uid_index = None
+                            self._uid_index_disabled = True
+                        stats.inserted += 1
+                        tally[1] += 1
+                        inserts.append(
                             (
+                                uid,
+                                rec.site_id,
                                 rec.external_id,
                                 rec.source_url,
+                                rec.extracted_at,
                                 rec.extracted_at,
                                 rec.http_status,
                                 1 if rec.rendered_via_js else 0,
                                 data_json,
+                                fstates_json,
                                 rec.content_hash,
                                 flags_json,
                                 has_susp,
                                 "PENDING",
-                                uid,
                             )
                         )
+                    else:
+                        prev_hash, prev_url = prev
+                        if prev_hash == rec.content_hash:
+                            stats.duplicates_skipped += 1
+                            tally[3] += 1
+                            if prev_url != rec.source_url:
+                                stats.cross_url_duplicates += 1
+                        else:
+                            existing_map[uid] = (rec.content_hash, rec.source_url)
+                            stats.updated += 1
+                            tally[2] += 1
+                            updates.append(
+                                (
+                                    rec.external_id,
+                                    rec.source_url,
+                                    rec.extracted_at,
+                                    rec.http_status,
+                                    1 if rec.rendered_via_js else 0,
+                                    data_json,
+                                    fstates_json,
+                                    rec.content_hash,
+                                    flags_json,
+                                    has_susp,
+                                    "PENDING",
+                                    uid,
+                                )
+                            )
 
-            if inserts:
+                if inserts:
+                    self._conn.executemany(
+                        """
+                        INSERT INTO records (
+                            record_uid, site_id, external_id, source_url,
+                            first_extracted_at, last_extracted_at, http_status, rendered_via_js,
+                            data_json, field_states_json, content_hash, suspicious_flags_json, has_suspicious, sync_status
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        inserts,
+                    )
+
+                if updates:
+                    self._conn.executemany(
+                        """
+                        UPDATE records
+                        SET external_id = ?,
+                            source_url = ?,
+                            last_extracted_at = ?,
+                            http_status = ?,
+                            rendered_via_js = ?,
+                            data_json = ?,
+                            field_states_json = ?,
+                            content_hash = ?,
+                            suspicious_flags_json = ?,
+                            has_suspicious = ?,
+                            sync_status = ?
+                        WHERE record_uid = ?
+                        """,
+                        updates,
+                    )
+
+            if site_recon:
+                recon_params = [
+                    (
+                        run_id,
+                        sid,
+                        vals[0],
+                        vals[1],
+                        vals[2],
+                        vals[3],
+                        vals[4],
+                        vals[5],
+                        vals[6],
+                        vals[7],
+                        vals[8],
+                        vals[9],
+                        now_iso,
+                    )
+                    for sid, vals in site_recon.items()
+                ]
                 self._conn.executemany(
                     """
-                    INSERT INTO records (
-                        record_uid, site_id, external_id, source_url,
-                        first_extracted_at, last_extracted_at, http_status, rendered_via_js,
-                        data_json, content_hash, suspicious_flags_json, has_suspicious, sync_status
+                    INSERT INTO source_reconciliation (
+                        run_id, site_id,
+                        records_processed, records_inserted, records_updated,
+                        records_skipped_duplicate, records_failed_validation,
+                        fields_present, fields_missing, fields_unavailable,
+                        fields_invalid, fields_failed, updated_at
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(run_id, site_id) DO UPDATE SET
+                        records_processed = source_reconciliation.records_processed + excluded.records_processed,
+                        records_inserted = source_reconciliation.records_inserted + excluded.records_inserted,
+                        records_updated = source_reconciliation.records_updated + excluded.records_updated,
+                        records_skipped_duplicate = source_reconciliation.records_skipped_duplicate + excluded.records_skipped_duplicate,
+                        records_failed_validation = source_reconciliation.records_failed_validation + excluded.records_failed_validation,
+                        fields_present = source_reconciliation.fields_present + excluded.fields_present,
+                        fields_missing = source_reconciliation.fields_missing + excluded.fields_missing,
+                        fields_unavailable = source_reconciliation.fields_unavailable + excluded.fields_unavailable,
+                        fields_invalid = source_reconciliation.fields_invalid + excluded.fields_invalid,
+                        fields_failed = source_reconciliation.fields_failed + excluded.fields_failed,
+                        updated_at = excluded.updated_at
                     """,
-                    inserts,
-                )
-
-            if updates:
-                self._conn.executemany(
-                    """
-                    UPDATE records
-                    SET external_id = ?,
-                        source_url = ?,
-                        last_extracted_at = ?,
-                        http_status = ?,
-                        rendered_via_js = ?,
-                        data_json = ?,
-                        content_hash = ?,
-                        suspicious_flags_json = ?,
-                        has_suspicious = ?,
-                        sync_status = ?
-                    WHERE record_uid = ?
-                    """,
-                    updates,
+                    recon_params,
                 )
 
         return stats
@@ -732,6 +937,8 @@ class StorageEngine:
         output_path: str | Path,
         site_id: str | None = None,
         column_mapping: dict[str, str] | None = None,
+        ordered_columns: list[str] | None = None,
+        include_metadata: bool = True,
     ) -> int:
         """Stream records to a formula-safe UTF-8 CSV file and return exported row count."""
         from dataharvest.exporters import export_records_to_csv
@@ -741,6 +948,8 @@ class StorageEngine:
             output_path=output_path,
             site_id=site_id,
             column_mapping=column_mapping,
+            ordered_columns=ordered_columns,
+            include_metadata=include_metadata,
         )
 
     def export_xlsx(
@@ -748,6 +957,8 @@ class StorageEngine:
         output_path: str | Path,
         site_id: str | None = None,
         column_mapping: dict[str, str] | None = None,
+        ordered_columns: list[str] | None = None,
+        include_metadata: bool = True,
     ) -> int:
         """Stream records to a formula-safe Excel (.xlsx) workbook and return exported row count."""
         from dataharvest.exporters import export_records_to_xlsx
@@ -757,6 +968,8 @@ class StorageEngine:
             output_path=output_path,
             site_id=site_id,
             column_mapping=column_mapping,
+            ordered_columns=ordered_columns,
+            include_metadata=include_metadata,
         )
 
     # ------------------------------------------------------------------

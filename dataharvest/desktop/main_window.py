@@ -174,6 +174,7 @@ class MainWindow(QMainWindow):
                 vm=self.vm,
                 on_retry_resume=self.resume_current_paused_extraction,
                 on_show_diagnostics=self.show_diagnostics_dialog,
+                on_retry_failed=self.retry_failed_pages_only,
             ),
             "results": ResultsReviewScreen(
                 vm=self.vm,

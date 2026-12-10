@@ -1,4 +1,4 @@
-"""Explicit Pydantic extraction schemas, constraint checks, and suspicious-value detection."""
+"""Explicit Pydantic extraction schemas, 5-state field tracking, constraint checks, and anomaly detection."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from dataharvest.adapters.base import RawExtractedRecord
 from dataharvest.config import FieldRule, SiteConfig
 from dataharvest.deduplication import compute_content_hash, compute_record_uid
-from dataharvest.normalization import normalize_record_fields
+from dataharvest.normalization import normalize_record_fields_with_states
 
 
 _RAW_HTML_TAG_RE = re.compile(r"<\s*(script|style|div|span|table|tr|td|a|img|iframe)\b", re.IGNORECASE)
@@ -22,7 +22,7 @@ _SUSPICIOUS_TEXT_RE = re.compile(
 
 
 class CanonicalExtractedRecord(BaseModel):
-    """Explicit Pydantic schema representing a processed record with provenance and quality flags."""
+    """Explicit Pydantic schema representing a processed record with provenance and per-field state."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -34,6 +34,7 @@ class CanonicalExtractedRecord(BaseModel):
     http_status: int = 200
     rendered_via_js: bool = False
     data: dict[str, Any] = Field(default_factory=dict)
+    field_states: dict[str, str] = Field(default_factory=dict)
     content_hash: str
     is_valid: bool = True
     validation_errors: list[str] = Field(default_factory=list)
@@ -61,8 +62,11 @@ def detect_suspicious_values(normalized_data: dict[str, Any], field_rules: list[
                 flags.append(f"SUSPICIOUS_TRUNCATED_TOKEN:{name}:{val}")
 
         elif isinstance(val, (int, float)) and not isinstance(val, bool):
-            if ("price" in name.lower() or "amount" in name.lower() or "cost" in name.lower()) and val <= 0:
+            low = name.lower()
+            if ("price" in low or "amount" in low or "cost" in low) and val <= 0:
                 flags.append(f"SUSPICIOUS_NON_POSITIVE_AMOUNT:{name}:{val}")
+            elif ("likes" in low or "followers" in low) and val < 0:
+                flags.append(f"SUSPICIOUS_NEGATIVE_METRIC:{name}:{val}")
 
         if rule and rule.field_type == "iso_date" and isinstance(val, str):
             try:
@@ -80,36 +84,62 @@ def process_and_validate_record(
     raw_record: RawExtractedRecord,
     site_config: SiteConfig,
 ) -> CanonicalExtractedRecord:
-    """Run deterministic normalization, Pydantic schema validation, UID generation, and anomaly checks."""
-    normalized_data, type_errors, placeholder_flags = normalize_record_fields(
+    """Run deterministic normalization, 5-state field classification, Pydantic schema checks, and UID generation."""
+    normalized_data, type_errors, placeholder_flags, field_states = normalize_record_fields_with_states(
         raw_fields=raw_record.fields,
         field_rules=site_config.fields,
         source_url=raw_record.source_url,
+        failed_fields=raw_record.failed_fields,
     )
 
-    validation_errors: list[str] = list(type_errors)
+    rules_by_name = {r.name: r for r in site_config.fields}
+    validation_errors: list[str] = []
     suspicious_flags: list[str] = list(placeholder_flags)
+
+    # Route type errors according to per-field policy (reject_record vs nullify_field on optional fields)
+    for terr in type_errors:
+        parts = terr.split(":", 2)
+        fname = parts[1] if len(parts) >= 2 else ""
+        rule = rules_by_name.get(fname)
+        if rule and not rule.required and rule.on_invalid == "nullify_field":
+            normalized_data[fname] = None
+            field_states[fname] = "invalid"
+            suspicious_flags.append(f"INVALID_OPTIONAL_CLEARED:{fname}")
+        else:
+            validation_errors.append(terr)
 
     for rule in site_config.fields:
         val = normalized_data.get(rule.name)
         if rule.required and val is None:
+            if field_states.get(rule.name) not in {"invalid", "failed"}:
+                pass
             validation_errors.append(f"MISSING_REQUIRED:{rule.name}")
             continue
 
         if val is None:
             continue
 
+        bound_error: str | None = None
         if rule.min_value is not None and isinstance(val, (int, float)) and not isinstance(val, bool):
             if float(val) < rule.min_value:
-                validation_errors.append(f"BELOW_MIN:{rule.name}:{val}<{rule.min_value}")
+                bound_error = f"BELOW_MIN:{rule.name}:{val}<{rule.min_value}"
 
-        if rule.max_value is not None and isinstance(val, (int, float)) and not isinstance(val, bool):
+        if bound_error is None and rule.max_value is not None and isinstance(val, (int, float)) and not isinstance(val, bool):
             if float(val) > rule.max_value:
-                validation_errors.append(f"ABOVE_MAX:{rule.name}:{val}>{rule.max_value}")
+                bound_error = f"ABOVE_MAX:{rule.name}:{val}>{rule.max_value}"
 
-        if rule.pattern and isinstance(val, str):
+        if bound_error is None and rule.pattern and isinstance(val, str):
             if not re.search(rule.pattern, val):
-                validation_errors.append(f"PATTERN_MISMATCH:{rule.name}")
+                bound_error = f"PATTERN_MISMATCH:{rule.name}"
+
+        if bound_error is not None:
+            field_states[rule.name] = "invalid"
+            if not rule.required and rule.on_invalid == "nullify_field":
+                suspicious_flags.extend(detect_suspicious_values({rule.name: val}, [rule]))
+                normalized_data[rule.name] = None
+                suspicious_flags.append(f"INVALID_OPTIONAL_CLEARED:{rule.name}:{bound_error}")
+            else:
+                validation_errors.append(bound_error)
 
     suspicious_flags.extend(detect_suspicious_values(normalized_data, site_config.fields))
     suspicious_flags = list(dict.fromkeys(suspicious_flags))
@@ -132,7 +162,7 @@ def process_and_validate_record(
 
     is_valid = len(validation_errors) == 0 and record_uid is not None
 
-    return CanonicalExtractedRecord(
+    return CanonicalExtractedRecord.model_construct(
         record_uid=record_uid,
         site_id=raw_record.site_id,
         external_id=external_id,
@@ -141,6 +171,7 @@ def process_and_validate_record(
         http_status=raw_record.http_status,
         rendered_via_js=raw_record.rendered_via_js,
         data=normalized_data,
+        field_states=field_states,
         content_hash=content_hash,
         is_valid=is_valid,
         validation_errors=validation_errors,

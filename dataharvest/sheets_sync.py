@@ -1,8 +1,10 @@
-"""Idempotent Google Sheets API v4 batch synchronization with ledger reconciliation, capacity guards, and formula safety."""
+"""Idempotent Google Sheets API v4 batch synchronization with exact column ordering, quota pacing, ledger reconciliation, and CSV/XLSX fallbacks."""
 
 from __future__ import annotations
 
+from collections import deque
 import logging
+from pathlib import Path
 import random
 import re
 import time
@@ -10,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from dataharvest.config import SheetsSyncConfig, SiteConfig
+from dataharvest.deduplication import compute_record_uid
 from dataharvest.exporters import sanitize_spreadsheet_cell
 from dataharvest.logging_utils import close_structured_logger, get_structured_logger, log_event
 from dataharvest.security import resolve_google_credentials
@@ -17,6 +20,23 @@ from dataharvest.storage import StorageEngine
 
 
 GOOGLE_SHEETS_MAX_WORKBOOK_CELLS = 10_000_000
+
+
+def _col_index_to_letter(idx_0: int) -> str:
+    """Convert 0-based column index to Excel/Sheets A1 column letter (0 -> 'A', 2 -> 'C', 26 -> 'AA')."""
+    letters: list[str] = []
+    n = idx_0 + 1
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        letters.append(chr(ord("A") + rem))
+    return "".join(reversed(letters))
+
+
+def _col_letter_to_index(col_letter: str) -> int:
+    idx = 0
+    for ch in col_letter.strip().upper():
+        idx = idx * 26 + (ord(ch) - ord("A") + 1)
+    return max(0, idx - 1)
 
 
 class SheetsSyncError(RuntimeError):
@@ -85,18 +105,22 @@ class GoogleSheetsApiTransport:
         except Exception as exc:
             raise _classify_google_exception(exc) from exc
 
-    def get_column_a(self, spreadsheet_id: str, tab_name: str) -> list[str]:
+    def get_column_values(self, spreadsheet_id: str, tab_name: str, col_letter: str = "A") -> list[str]:
+        col = col_letter.strip().upper() or "A"
         try:
             res = (
                 self._service.spreadsheets()
                 .values()
-                .get(spreadsheetId=spreadsheet_id, range=f"'{tab_name}'!A1:A")
+                .get(spreadsheetId=spreadsheet_id, range=f"'{tab_name}'!{col}1:{col}")
                 .execute()
             )
             values = res.get("values", [])
             return [str(row[0]) if row else "" for row in values]
         except Exception as exc:
             raise _classify_google_exception(exc) from exc
+
+    def get_column_a(self, spreadsheet_id: str, tab_name: str) -> list[str]:
+        return self.get_column_values(spreadsheet_id, tab_name, "A")
 
     def batch_update_values(
         self,
@@ -142,11 +166,14 @@ class LocalInMemorySheetsTransport:
         self.spreadsheets: dict[str, dict[str, list[list[Any]]]] = {}
         self.api_calls: int = 0
         self.transient_failures_to_inject: list[int] = []
+        self.permanent_failure_message: str | None = None
         # Simulates ambiguous failures where the server applied the write BEFORE the network connection dropped
         self.ambiguous_post_write_drops: int = 0
 
     def _maybe_fail_before_write(self) -> None:
         self.api_calls += 1
+        if self.permanent_failure_message:
+            raise SheetsSyncError(self.permanent_failure_message)
         if self.transient_failures_to_inject:
             code = self.transient_failures_to_inject.pop(0)
             raise TransientSheetsSyncError(f"Simulated HTTP {code} from Google Sheets API", status_code=code)
@@ -158,10 +185,14 @@ class LocalInMemorySheetsTransport:
             if name:
                 book.setdefault(name, [])
 
-    def get_column_a(self, spreadsheet_id: str, tab_name: str) -> list[str]:
+    def get_column_values(self, spreadsheet_id: str, tab_name: str, col_letter: str = "A") -> list[str]:
         self._maybe_fail_before_write()
+        col_idx = _col_letter_to_index(col_letter)
         grid = self.spreadsheets.setdefault(spreadsheet_id, {}).setdefault(tab_name, [])
-        return [str(row[0]) if row else "" for row in grid]
+        return [str(row[col_idx]) if len(row) > col_idx and row[col_idx] is not None else "" for row in grid]
+
+    def get_column_a(self, spreadsheet_id: str, tab_name: str) -> list[str]:
+        return self.get_column_values(spreadsheet_id, tab_name, "A")
 
     def batch_update_values(
         self,
@@ -222,10 +253,12 @@ class FullSyncReport:
     total_retries: int = 0
     duration_ms: float = 0.0
     per_site: list[SiteSyncResult] = field(default_factory=list)
+    fallback_csv_path: str | None = None
+    fallback_xlsx_path: str | None = None
 
 
 class GoogleSheetsSynchronizer:
-    """Idempotent batched synchronizer with persistent ledger reconciliation, capacity checks, and overflow splitting."""
+    """Idempotent batched synchronizer with exact column ordering, quota pacing, ledger reconciliation, and fallback export."""
 
     def __init__(
         self,
@@ -235,6 +268,7 @@ class GoogleSheetsSynchronizer:
         transport: SheetsTransport | None = None,
         log_dir: str | None = None,
         max_workbook_cells: int = GOOGLE_SHEETS_MAX_WORKBOOK_CELLS,
+        enforce_quota_pacing: bool | None = None,
     ) -> None:
         self.storage = storage
         self.sheets_config = sheets_config
@@ -244,9 +278,32 @@ class GoogleSheetsSynchronizer:
         self.transport: SheetsTransport = transport or GoogleSheetsApiTransport(
             credentials_env_var=sheets_config.credentials_env_var
         )
+        self.enforce_quota_pacing = (
+            enforce_quota_pacing
+            if enforce_quota_pacing is not None
+            else isinstance(self.transport, GoogleSheetsApiTransport)
+        )
+        self._write_timestamps: deque[float] = deque()
 
     def close(self) -> None:
         close_structured_logger(self.logger)
+
+    def _pace_write_quota(self) -> None:
+        """Enforce Google Sheets per-minute write quota to avoid HTTP 429 burst throttling."""
+        if not self.enforce_quota_pacing:
+            return
+        max_per_min = max(1, self.sheets_config.quota_writes_per_minute)
+        now = time.monotonic()
+        while self._write_timestamps and (now - self._write_timestamps[0]) >= 60.0:
+            self._write_timestamps.popleft()
+        if len(self._write_timestamps) >= max_per_min:
+            wait_s = 60.05 - (now - self._write_timestamps[0])
+            if wait_s > 0:
+                time.sleep(wait_s)
+            now = time.monotonic()
+            while self._write_timestamps and (now - self._write_timestamps[0]) >= 60.0:
+                self._write_timestamps.popleft()
+        self._write_timestamps.append(time.monotonic())
 
     def test_connection(self, spreadsheet_id: str | None = None) -> tuple[bool, str]:
         """Non-destructively verify Google Sheets connectivity and target spreadsheet permissions."""
@@ -257,11 +314,42 @@ class GoogleSheetsSynchronizer:
         except Exception as exc:
             return False, str(exc)
 
+    def _resolve_site_columns(self, site_cfg: SiteConfig) -> tuple[list[str], list[str], str, str | None]:
+        """Return (field_names, headers, key_col_letter, key_field_name_if_no_metadata)."""
+        col_map = self.sheets_config.column_mapping
+        if self.sheets_config.ordered_columns:
+            field_names = [f for f in self.sheets_config.ordered_columns if col_map.get(f, f) != ""]
+        else:
+            field_names = [f.name for f in site_cfg.fields if col_map.get(f.name, f.name) != ""]
+
+        display_field_headers = [col_map.get(fname, fname) for fname in field_names]
+
+        if self.sheets_config.include_metadata_columns:
+            headers = [
+                "record_uid",
+                col_map.get("external_id", "external_id"),
+                col_map.get("source_url", "source_url"),
+                col_map.get("last_extracted_at", "last_extracted_at"),
+                *display_field_headers,
+            ]
+            return field_names, headers, "A", None
+
+        headers = display_field_headers
+        key_field = self.sheets_config.unique_key_column or (
+            site_cfg.unique_key_fields[0] if site_cfg.unique_key_fields else (field_names[0] if field_names else None)
+        )
+        if key_field and key_field in field_names:
+            key_letter = _col_index_to_letter(field_names.index(key_field))
+        else:
+            key_letter = "A"
+        return field_names, headers, key_letter, key_field
+
     def _check_workbook_capacity(self) -> None:
         estimated_cells = 0
         for site_id, site_cfg in self.sites_by_id.items():
             row_count = self.storage.count_records(site_id)
-            col_count = 4 + len(site_cfg.fields)
+            _, headers, _, _ = self._resolve_site_columns(site_cfg)
+            col_count = max(1, len(headers))
             estimated_cells += (row_count + 1) * col_count
         if estimated_cells > self.max_workbook_cells:
             raise SheetsCapacityError(
@@ -269,10 +357,12 @@ class GoogleSheetsSynchronizer:
                 f"{self.max_workbook_cells:,} cells. Split across multiple spreadsheets or export CSV/XLSX."
             )
 
-    def _call_with_backoff(self, fn: Any, *args: Any, **kwargs: Any) -> tuple[Any, int]:
+    def _call_with_backoff(self, fn: Any, *args: Any, is_write: bool = False, **kwargs: Any) -> tuple[Any, int]:
         retries = 0
         while True:
             try:
+                if is_write:
+                    self._pace_write_quota()
                 result = fn(*args, **kwargs)
                 return result, retries
             except TransientSheetsSyncError as exc:
@@ -308,7 +398,12 @@ class GoogleSheetsSynchronizer:
         if quality_summary_rows is not None:
             tab_names.append(self.sheets_config.summary_tab_name)
 
-        _, init_retries = self._call_with_backoff(self.transport.ensure_tabs, spreadsheet_id, tab_names)
+        _, init_retries = self._call_with_backoff(
+            self.transport.ensure_tabs,
+            spreadsheet_id,
+            tab_names,
+            is_write=True,
+        )
         report.total_retries += init_retries
 
         for site_cfg in self.sites_by_id.values():
@@ -333,38 +428,118 @@ class GoogleSheetsSynchronizer:
                         "values": safe_summary,
                     }
                 ],
+                is_write=True,
             )
             report.total_retries += sum_retries
 
         report.duration_ms = (time.perf_counter() - overall_start) * 1000.0
         return report
 
+    def sync_all_with_fallback(
+        self,
+        fallback_dir: str | Path,
+        run_id: str | None = None,
+        quality_summary_rows: list[list[Any]] | None = None,
+    ) -> tuple[FullSyncReport | None, dict[str, Any]]:
+        """Attempt Google Sheets sync; if unavailable, preserve PENDING state and export local CSV + XLSX fallbacks."""
+        try:
+            rep = self.sync_all(run_id=run_id, quality_summary_rows=quality_summary_rows)
+            return rep, {"status": "SYNCED", "error": None, "csv_path": None, "xlsx_path": None}
+        except Exception as exc:
+            out_dir = Path(fallback_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            tag = run_id or f"fallback_{int(time.time())}"
+            csv_path = out_dir / f"{tag}_fallback.csv"
+            xlsx_path = out_dir / f"{tag}_fallback.xlsx"
+            ordered = self.sheets_config.ordered_columns
+            inc_meta = self.sheets_config.include_metadata_columns
+            col_map = self.sheets_config.column_mapping or None
+            csv_rows = self.storage.export_csv(
+                csv_path,
+                column_mapping=col_map,
+                ordered_columns=ordered,
+                include_metadata=inc_meta,
+            )
+            xlsx_rows = self.storage.export_xlsx(
+                xlsx_path,
+                column_mapping=col_map,
+                ordered_columns=ordered,
+                include_metadata=inc_meta,
+            )
+            log_event(
+                self.logger,
+                logging.ERROR,
+                "Google Sheets unavailable; preserved PENDING records and exported local CSV/XLSX fallbacks",
+                run_id=run_id,
+                error=str(exc),
+                csv_path=str(csv_path),
+                xlsx_path=str(xlsx_path),
+                exported_rows=csv_rows,
+            )
+            return None, {
+                "status": "FALLBACK_EXPORTED",
+                "error": str(exc),
+                "csv_path": str(csv_path),
+                "xlsx_path": str(xlsx_path),
+                "csv_rows": csv_rows,
+                "xlsx_rows": xlsx_rows,
+            }
+
+    def _read_remote_column(self, spreadsheet_id: str, tab_name: str, col_letter: str) -> tuple[list[str], int]:
+        if col_letter == "A" or not hasattr(self.transport, "get_column_values"):
+            return self._call_with_backoff(self.transport.get_column_a, spreadsheet_id, tab_name)
+        return self._call_with_backoff(
+            getattr(self.transport, "get_column_values"),
+            spreadsheet_id,
+            tab_name,
+            col_letter,
+        )
+
     def _load_or_init_tab_index(
         self,
+        site_cfg: SiteConfig,
         spreadsheet_id: str,
         tab_name: str,
         headers: list[str],
+        key_col_letter: str,
+        key_field_name: str | None,
         result: SiteSyncResult,
     ) -> tuple[dict[str, int], int]:
-        _, e_ret = self._call_with_backoff(self.transport.ensure_tabs, spreadsheet_id, [tab_name])
+        _, e_ret = self._call_with_backoff(self.transport.ensure_tabs, spreadsheet_id, [tab_name], is_write=True)
         result.retries_used += e_ret
-        col_a, r_used = self._call_with_backoff(self.transport.get_column_a, spreadsheet_id, tab_name)
+        col_vals, r_used = self._read_remote_column(spreadsheet_id, tab_name, key_col_letter)
         result.retries_used += r_used
+
+        col_a_len = len(col_vals)
+        if key_col_letter != "A":
+            col_a, ra_used = self._read_remote_column(spreadsheet_id, tab_name, "A")
+            result.retries_used += ra_used
+            col_a_len = len(col_a)
 
         uid_to_row: dict[str, int] = {}
         # Never overwrite unrelated existing customer rows — start appending strictly after the last non-empty row!
-        for idx_0, cell_val in enumerate(col_a):
-            if idx_0 == 0:
+        for idx_0, cell_val in enumerate(col_vals):
+            if idx_0 == 0 or not cell_val:
                 continue
-            if cell_val:
+            if self.sheets_config.include_metadata_columns or key_field_name is None:
                 uid_to_row[cell_val] = idx_0 + 1
+            else:
+                derived_uid, _ = compute_record_uid(
+                    site_id=site_cfg.site_id,
+                    normalized_data={key_field_name: cell_val},
+                    unique_key_fields=[key_field_name],
+                )
+                if derived_uid:
+                    uid_to_row[derived_uid] = idx_0 + 1
 
-        next_free_row = max(len(col_a) + 1, 2)
-        if len(col_a) == 0:
+        occupied_rows = max(len(col_vals), col_a_len)
+        next_free_row = max(occupied_rows + 1, 2)
+        if occupied_rows == 0:
             _, h_ret = self._call_with_backoff(
                 self.transport.batch_update_values,
                 spreadsheet_id,
                 [{"range": f"'{tab_name}'!A1", "values": [headers]}],
+                is_write=True,
             )
             result.retries_used += h_ret
 
@@ -374,12 +549,15 @@ class GoogleSheetsSynchronizer:
 
     def _reconcile_inflight_ledger(
         self,
+        site_cfg: SiteConfig,
         spreadsheet_id: str,
         tab_indices: dict[str, dict[str, int]],
         headers: list[str],
+        key_col_letter: str,
+        key_field_name: str | None,
         result: SiteSyncResult,
     ) -> int:
-        """Reconcile ambiguous IN_FLIGHT entries by checking remote Column A before sending new writes."""
+        """Reconcile ambiguous IN_FLIGHT entries by checking remote key column before sending new writes."""
         inflight = self.storage.get_inflight_ledger_entries(spreadsheet_id)
         if not inflight:
             return 0
@@ -389,7 +567,9 @@ class GoogleSheetsSynchronizer:
         touched_tabs = {row["sheet_tab"] for row in inflight}
 
         for tname in touched_tabs:
-            uid_map, _ = self._load_or_init_tab_index(spreadsheet_id, tname, headers, result)
+            uid_map, _ = self._load_or_init_tab_index(
+                site_cfg, spreadsheet_id, tname, headers, key_col_letter, key_field_name, result
+            )
             tab_indices[tname] = uid_map
 
         for entry in inflight:
@@ -415,16 +595,7 @@ class GoogleSheetsSynchronizer:
         site_start = time.perf_counter()
         result = SiteSyncResult(site_id=site_cfg.site_id, sheet_tab=base_tab)
 
-        col_map = self.sheets_config.column_mapping
-        field_names = [f.name for f in site_cfg.fields if col_map.get(f.name, f.name) != ""]
-        display_field_headers = [col_map.get(fname, fname) for fname in field_names]
-        headers = [
-            "record_uid",
-            col_map.get("external_id", "external_id"),
-            col_map.get("source_url", "source_url"),
-            col_map.get("last_extracted_at", "last_extracted_at"),
-            *display_field_headers,
-        ]
+        field_names, headers, key_col_letter, key_field_name = self._resolve_site_columns(site_cfg)
 
         tab_indices: dict[str, dict[str, int]] = {}
         tab_next_row: dict[str, int] = {}
@@ -432,14 +603,18 @@ class GoogleSheetsSynchronizer:
         def _ensure_part_loaded(part_idx: int) -> str:
             tname = base_tab if part_idx == 1 else f"{base_tab}_Part{part_idx}"
             if tname not in tab_indices:
-                u_map, n_row = self._load_or_init_tab_index(spreadsheet_id, tname, headers, result)
+                u_map, n_row = self._load_or_init_tab_index(
+                    site_cfg, spreadsheet_id, tname, headers, key_col_letter, key_field_name, result
+                )
                 tab_indices[tname] = u_map
                 tab_next_row[tname] = n_row
             return tname
 
         current_part = 1
         active_tab = _ensure_part_loaded(current_part)
-        result.rows_reconciled += self._reconcile_inflight_ledger(spreadsheet_id, tab_indices, headers, result)
+        result.rows_reconciled += self._reconcile_inflight_ledger(
+            site_cfg, spreadsheet_id, tab_indices, headers, key_col_letter, key_field_name, result
+        )
 
         max_rows_cap = self.sheets_config.max_rows_per_tab
 
@@ -462,14 +637,19 @@ class GoogleSheetsSynchronizer:
 
             for rec in pending:
                 uid = rec["record_uid"]
-                row_values = _format_sheet_row(rec, field_names)
+                row_values = _format_sheet_row(
+                    rec,
+                    field_names,
+                    include_metadata=self.sheets_config.include_metadata_columns,
+                )
 
-                # Check if UID already lives in any loaded worksheet tab
                 found_tab: str | None = None
                 found_row: int | None = None
                 prev_tab = rec.get("sheet_tab")
                 if prev_tab and prev_tab not in tab_indices:
-                    u_map, n_row = self._load_or_init_tab_index(spreadsheet_id, prev_tab, headers, result)
+                    u_map, n_row = self._load_or_init_tab_index(
+                        site_cfg, spreadsheet_id, prev_tab, headers, key_col_letter, key_field_name, result
+                    )
                     tab_indices[prev_tab] = u_map
                     tab_next_row[prev_tab] = n_row
 
@@ -485,7 +665,6 @@ class GoogleSheetsSynchronizer:
                     target_tab = found_tab
                     target_row = found_row
                 else:
-                    # Roll over to next worksheet part if active worksheet has reached max_rows_per_tab
                     while (tab_next_row[active_tab] - 1) >= max_rows_cap:
                         current_part += 1
                         active_tab = _ensure_part_loaded(current_part)
@@ -513,11 +692,15 @@ class GoogleSheetsSynchronizer:
             try:
                 _, b_retries = self._call_with_backoff(
                     self._write_or_reconcile_batch,
+                    site_cfg,
                     spreadsheet_id,
                     value_ranges,
                     tab_indices,
                     headers,
+                    key_col_letter,
+                    key_field_name,
                     result,
+                    is_write=True,
                 )
             except Exception as exc:
                 b_dur = (time.perf_counter() - batch_start) * 1000.0
@@ -558,17 +741,21 @@ class GoogleSheetsSynchronizer:
 
     def _write_or_reconcile_batch(
         self,
+        site_cfg: SiteConfig,
         spreadsheet_id: str,
         value_ranges: list[dict[str, Any]],
         tab_indices: dict[str, dict[str, int]],
         headers: list[str],
+        key_col_letter: str,
+        key_field_name: str | None,
         result: SiteSyncResult,
     ) -> int:
         try:
             return self.transport.batch_update_values(spreadsheet_id, value_ranges)
         except TransientSheetsSyncError:
-            # Ambiguous failure path: check remote Column A in case the write succeeded before socket drop!
-            reconciled = self._reconcile_inflight_ledger(spreadsheet_id, tab_indices, headers, result)
+            reconciled = self._reconcile_inflight_ledger(
+                site_cfg, spreadsheet_id, tab_indices, headers, key_col_letter, key_field_name, result
+            )
             result.rows_reconciled += reconciled
             if reconciled > 0:
                 still_inflight = self.storage.get_inflight_ledger_entries(spreadsheet_id)
@@ -577,14 +764,22 @@ class GoogleSheetsSynchronizer:
             raise
 
 
-def _format_sheet_row(rec: dict[str, Any], field_names: list[str]) -> list[Any]:
+def _format_sheet_row(
+    rec: dict[str, Any],
+    field_names: list[str],
+    include_metadata: bool = True,
+) -> list[Any]:
     data = rec.get("data", {})
-    row: list[Any] = [
-        rec["record_uid"],
-        sanitize_spreadsheet_cell(rec.get("external_id")) if rec.get("external_id") is not None else "",
-        sanitize_spreadsheet_cell(rec["source_url"]),
-        rec["last_extracted_at"],
-    ]
+    row: list[Any] = []
+    if include_metadata:
+        row.extend(
+            [
+                rec["record_uid"],
+                sanitize_spreadsheet_cell(rec.get("external_id")) if rec.get("external_id") is not None else "",
+                sanitize_spreadsheet_cell(rec["source_url"]),
+                rec["last_extracted_at"],
+            ]
+        )
     for fname in field_names:
         val = data.get(fname)
         if val is None:

@@ -5,6 +5,11 @@ from __future__ import annotations
 from typing import Type
 
 from dataharvest.adapters.base import WebsiteExtractionAdapter
+from dataharvest.adapters.client_sources import (
+    SourceAlphaDirectoryAdapter,
+    SourceBetaApiAdapter,
+    SourceGammaHybridAdapter,
+)
 from dataharvest.adapters.configurable_html import ConfigurableHtmlAdapter
 from dataharvest.adapters.js_spa import JsSpaAdapter
 from dataharvest.adapters.json_api import JsonApiAdapter
@@ -22,6 +27,11 @@ class AdapterRegistry:
         cls._custom_adapters[key] = adapter_cls
 
     @classmethod
+    def unregister(cls, key: str) -> None:
+        """Remove a dynamically registered custom adapter (helpful for isolated tests)."""
+        cls._custom_adapters.pop(key, None)
+
+    @classmethod
     def create(cls, site_config: SiteConfig) -> WebsiteExtractionAdapter:
         if site_config.site_id in cls._custom_adapters:
             return cls._custom_adapters[site_config.site_id](site_config)
@@ -34,4 +44,10 @@ class AdapterRegistry:
             return JsonApiAdapter(site_config)
         if site_config.adapter_type == "js_spa":
             return JsSpaAdapter(site_config)
+        if site_config.adapter_type == "source_alpha_directory":
+            return SourceAlphaDirectoryAdapter(site_config)
+        if site_config.adapter_type == "source_beta_api":
+            return SourceBetaApiAdapter(site_config)
+        if site_config.adapter_type == "source_gamma_hybrid":
+            return SourceGammaHybridAdapter(site_config)
         raise ValueError(f"Unknown adapter_type: {site_config.adapter_type!r}")

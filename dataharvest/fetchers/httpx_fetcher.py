@@ -1,7 +1,9 @@
-"""Asynchronous connection-reusing HTTPX fetcher with ETag/Last-Modified conditional requests."""
+"""Asynchronous connection-reusing HTTP fetcher (HTTPX + C-accelerated aiohttp keep-alive pool) with ETag/304 support."""
 
 from __future__ import annotations
 
+import asyncio
+import mimetypes
 import time
 
 import httpx
@@ -27,6 +29,8 @@ class HTTPXFetcher:
         default_timeout_s: float = 15.0,
     ) -> None:
         self.user_agent = user_agent
+        self.max_connections = max_connections
+        self.default_timeout_s = default_timeout_s
         self._client = httpx.AsyncClient(
             follow_redirects=True,
             timeout=httpx.Timeout(default_timeout_s),
@@ -37,12 +41,37 @@ class HTTPXFetcher:
             ),
             headers={"User-Agent": user_agent, "Accept-Encoding": "gzip, deflate"},
         )
+        self._aio_session = None
 
     @property
     def client(self) -> httpx.AsyncClient:
         return self._client
 
+    def _get_aio_session(self):
+        if self._aio_session is None or self._aio_session.closed:
+            if not mimetypes.inited:
+                try:
+                    mimetypes.init(files=[])
+                except Exception:
+                    mimetypes.inited = True
+            import aiohttp
+
+            connector = aiohttp.TCPConnector(
+                limit=self.max_connections,
+                limit_per_host=self.max_connections,
+                ttl_dns_cache=300,
+                keepalive_timeout=30.0,
+            )
+            self._aio_session = aiohttp.ClientSession(
+                connector=connector,
+                headers={"User-Agent": self.user_agent, "Accept-Encoding": "gzip, deflate"},
+            )
+        return self._aio_session
+
     async def close(self) -> None:
+        if self._aio_session is not None and not self._aio_session.closed:
+            await self._aio_session.close()
+            self._aio_session = None
         await self._client.aclose()
 
     async def fetch(
@@ -53,47 +82,61 @@ class HTTPXFetcher:
         etag: str | None = None,
         last_modified: str | None = None,
     ) -> FetchOutcome:
-        headers: dict[str, str] = dict(extra_headers or {})
-        if etag:
-            headers["If-None-Match"] = etag
-        if last_modified:
-            headers["If-Modified-Since"] = last_modified
+        import aiohttp
 
+        headers: dict[str, str] | None = None
+        if extra_headers or etag or last_modified:
+            headers = dict(extra_headers or {})
+            if etag:
+                headers["If-None-Match"] = etag
+            if last_modified:
+                headers["If-Modified-Since"] = last_modified
+
+        session = self._get_aio_session()
+        client_timeout = aiohttp.ClientTimeout(total=timeout_s)
         started = time.perf_counter()
         try:
-            resp = await self._client.get(url, headers=headers, timeout=timeout_s)
-        except httpx.TimeoutException as exc:
+            async with session.get(url, headers=headers, timeout=client_timeout, allow_redirects=True) as resp:
+                status_code = resp.status
+                final_url = str(resp.url)
+                raw_hdrs = resp.headers
+                retry_after = parse_retry_after(raw_hdrs.get("Retry-After"))
+                etag_hdr = raw_hdrs.get("ETag")
+                lm_hdr = raw_hdrs.get("Last-Modified")
+
+                if status_code == 304:
+                    latency_ms = (time.perf_counter() - started) * 1000.0
+                    resp_headers = {k.lower(): v for k, v in raw_hdrs.items()}
+                    return FetchOutcome(
+                        url=url,
+                        final_url=final_url,
+                        status_code=304,
+                        body_text="",
+                        headers=resp_headers,
+                        latency_ms=latency_ms,
+                        not_modified=True,
+                        etag=etag_hdr or etag,
+                        last_modified=lm_hdr or last_modified,
+                    )
+
+                body_text = await resp.text(errors="replace")
+                latency_ms = (time.perf_counter() - started) * 1000.0
+                cf_mit = raw_hdrs.get("cf-mitigated")
+                resp_headers = {"cf-mitigated": cf_mit} if cf_mit else {}
+        except (asyncio.TimeoutError, TimeoutError) as exc:
             raise TransientFetchError("TIMEOUT", f"Request timed out for {url}: {exc}") from exc
-        except httpx.TransportError as exc:
+        except (aiohttp.ClientError, OSError) as exc:
             raise TransientFetchError("NETWORK_ERROR", f"Network interruption for {url}: {exc}") from exc
 
-        latency_ms = (time.perf_counter() - started) * 1000.0
-        resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-        retry_after = parse_retry_after(resp_headers.get("retry-after"))
-
-        if resp.status_code == 304:
-            return FetchOutcome(
-                url=url,
-                final_url=str(resp.url),
-                status_code=304,
-                body_text="",
-                headers=resp_headers,
-                latency_ms=latency_ms,
-                not_modified=True,
-                etag=resp_headers.get("etag") or etag,
-                last_modified=resp_headers.get("last-modified") or last_modified,
-            )
-
-        body_text = resp.text
-        restriction = detect_access_restriction(resp.status_code, body_text, resp_headers)
+        restriction = detect_access_restriction(status_code, body_text, resp_headers)
         if restriction is not None:
             raise PolicyBlockedFetchError(
                 restriction,
                 f"Access policy / anti-bot restriction ({restriction}) at {url}",
-                status_code=resp.status_code,
+                status_code=status_code,
             )
 
-        if resp.status_code == 429:
+        if status_code == 429:
             raise TransientFetchError(
                 "HTTP_429_RATE_LIMITED",
                 f"Rate limited (429) at {url}",
@@ -101,31 +144,31 @@ class HTTPXFetcher:
                 retry_after_s=retry_after,
             )
 
-        if resp.status_code in (408, 500, 502, 503, 504):
+        if status_code in (408, 500, 502, 503, 504):
             raise TransientFetchError(
-                f"HTTP_{resp.status_code}",
-                f"Transient server error ({resp.status_code}) at {url}",
-                status_code=resp.status_code,
+                f"HTTP_{status_code}",
+                f"Transient server error ({status_code}) at {url}",
+                status_code=status_code,
                 retry_after_s=retry_after,
             )
 
-        if 400 <= resp.status_code < 500:
+        if 400 <= status_code < 500:
             raise PermanentFetchError(
-                f"HTTP_{resp.status_code}",
-                f"Permanent client error ({resp.status_code}) at {url}",
-                status_code=resp.status_code,
+                f"HTTP_{status_code}",
+                f"Permanent client error ({status_code}) at {url}",
+                status_code=status_code,
             )
 
         return FetchOutcome(
             url=url,
-            final_url=str(resp.url),
-            status_code=resp.status_code,
+            final_url=final_url,
+            status_code=status_code,
             body_text=body_text,
             headers=resp_headers,
             latency_ms=latency_ms,
             not_modified=False,
-            etag=resp_headers.get("etag"),
-            last_modified=resp_headers.get("last-modified"),
+            etag=etag_hdr,
+            last_modified=lm_hdr,
             rendered_via_js=False,
             retry_after_s=retry_after,
         )

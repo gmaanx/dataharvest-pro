@@ -26,19 +26,17 @@ _TRACKING_PARAMS = frozenset(
     }
 )
 
-_CAPTCHA_SIGNATURES = (
-    re.compile(r"g-recaptcha", re.IGNORECASE),
-    re.compile(r"cf-turnstile", re.IGNORECASE),
-    re.compile(r"h-captcha", re.IGNORECASE),
-    re.compile(r"verify you are human", re.IGNORECASE),
-    re.compile(r"complete the security check", re.IGNORECASE),
-    re.compile(r"<title>\s*just a moment\.\.\.\s*</title>", re.IGNORECASE),
-    re.compile(r"captcha-delivery\.com", re.IGNORECASE),
+_COMBINED_CAPTCHA_RE = re.compile(
+    r"g-recaptcha|cf-turnstile|h-captcha|verify you are human|complete the security check|<title>\s*just a moment\.\.\.\s*</title>|captcha-delivery\.com",
+    re.IGNORECASE,
 )
+_ALREADY_CANONICAL_URL_RE = re.compile(r"^https?://[a-z0-9.\-]+(?::(?!80/|443/)\d+)?/[^\s?#]*$")
 
 
 def canonicalize_url(url: str, base_url: str | None = None) -> str:
     """Resolve relative links, strip tracking params/fragments, and normalize query order."""
+    if _ALREADY_CANONICAL_URL_RE.match(url):
+        return url
     resolved = urljoin(base_url, url.strip()) if base_url else url.strip()
     parts = urlsplit(resolved)
     scheme = parts.scheme.lower() or "http"
@@ -77,19 +75,18 @@ def detect_access_restriction(
     if status_code == 401:
         return "HTTP_401_AUTHENTICATION_REQUIRED"
     if status_code == 403:
-        if body_text and any(pattern.search(body_text[:16384]) for pattern in _CAPTCHA_SIGNATURES):
+        if body_text and _COMBINED_CAPTCHA_RE.search(body_text[:16384]):
             return "CAPTCHA_OR_ANTIBOT_CHALLENGE"
         return "HTTP_403_FORBIDDEN"
 
-    hdrs = {k.lower(): v.lower() for k, v in (headers or {}).items()}
-    if "cf-mitigated" in hdrs and "challenge" in hdrs["cf-mitigated"]:
-        return "CAPTCHA_OR_ANTIBOT_CHALLENGE"
+    if headers:
+        cf_mit = headers.get("cf-mitigated") or headers.get("Cf-Mitigated")
+        if cf_mit and "challenge" in cf_mit.lower():
+            return "CAPTCHA_OR_ANTIBOT_CHALLENGE"
 
     if body_text and status_code in (200, 429, 503):
-        snippet = body_text[:16384]
-        for pattern in _CAPTCHA_SIGNATURES:
-            if pattern.search(snippet):
-                return "CAPTCHA_OR_ANTIBOT_CHALLENGE"
+        if _COMBINED_CAPTCHA_RE.search(body_text[:16384]):
+            return "CAPTCHA_OR_ANTIBOT_CHALLENGE"
     return None
 
 
@@ -98,6 +95,7 @@ class RobotsPolicy:
     origin: str
     parser: urllib.robotparser.RobotFileParser
     disallow_all: bool = False
+    has_disallow_rules: bool = True
     crawl_delay_s: float | None = None
 
 
@@ -123,15 +121,24 @@ class DiscoveryManager:
             rp = urllib.robotparser.RobotFileParser()
             rp.set_url(robots_url)
             disallow_all = False
+            has_disallow_rules = False
             crawl_delay: float | None = None
 
             try:
                 resp = await client.get(robots_url, headers={"User-Agent": self.user_agent}, timeout=10.0)
                 if resp.status_code in (401, 403):
                     disallow_all = True
+                    has_disallow_rules = True
                 elif 200 <= resp.status_code < 300:
                     lines = resp.text.splitlines()
                     rp.parse(lines)
+                    for raw_l in lines:
+                        clean_l = raw_l.split("#", 1)[0].strip()
+                        if clean_l.lower().startswith("disallow:"):
+                            dis_path = clean_l.split(":", 1)[1].strip()
+                            if dis_path:
+                                has_disallow_rules = True
+                                break
                     raw_delay = rp.crawl_delay(self.user_agent) or rp.crawl_delay("*")
                     if raw_delay is not None:
                         crawl_delay = float(raw_delay)
@@ -146,6 +153,7 @@ class DiscoveryManager:
                 origin=origin,
                 parser=rp,
                 disallow_all=disallow_all,
+                has_disallow_rules=has_disallow_rules,
                 crawl_delay_s=crawl_delay,
             )
             self._robots_cache[origin] = policy
@@ -163,7 +171,7 @@ class DiscoveryManager:
         policy = await self.get_robots_policy(url, client)
         if policy.disallow_all:
             return False, "ROBOTS_TXT_AUTH_RESTRICTED", policy.crawl_delay_s
-        if not policy.parser.can_fetch(self.user_agent, url):
+        if policy.has_disallow_rules and not policy.parser.can_fetch(self.user_agent, url):
             return False, "ROBOTS_TXT_DISALLOWED", policy.crawl_delay_s
         return True, None, policy.crawl_delay_s
 
@@ -171,7 +179,7 @@ class DiscoveryManager:
         self,
         sitemap_url: str,
         client: httpx.AsyncClient,
-        max_urls: int = 100_000,
+        max_urls: int = 250_000,
     ) -> list[str]:
         """Recursively parse XML sitemap and sitemapindex documents."""
         discovered: list[str] = []

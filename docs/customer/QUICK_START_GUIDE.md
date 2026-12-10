@@ -1,38 +1,48 @@
-# DataHarvest Pro — Customer Quick-Start Guide
+# DataHarvest Pro — Installation & Customer User Guide
 
-Collect thousands of public web pages and organize validated data into Google Sheets or Excel — no coding, terminal commands, or manual copy-pasting required.
-
----
-
-## 1. Opening DataHarvest Pro
-
-1. Double-click **DataHarvest Pro** on your Desktop (or `DataHarvestPro.exe` in your portable folder).
-2. *First-time Windows note*: Because this portable build is not yet signed with a paid Microsoft Extended Validation certificate, Windows SmartScreen may show *"Windows protected your PC"*. Click **More info** -> **Run anyway**.
-3. Want to see how everything works first? Click **Try interactive demo** on the Welcome screen. It runs a safe, clearly labeled synthetic simulation on your PC without touching real websites or spreadsheets.
+Collect tens of thousands of public web pages and organize validated data into Google Sheets, Excel (`.xlsx`), or CSV — no coding or manual copy-pasting required.
 
 ---
 
-## 2. Your 6-Step Extraction Workflow
+## 1. Installation & Launching
 
-1. **Add Websites** (`Where should we collect your data from?`)
-   - Paste one or more public website addresses and click **Add website**.
-   - Wait a moment for the status badge to show **Ready**. Pages blocked by `robots.txt`, login screens, or CAPTCHAs show **Access restricted** and are automatically respected.
-2. **Choose Columns** (`What information do you need?`)
-   - Click **Suggest fields from page** to scan a sample page automatically, or adjust column names, types (Text, Price, Date, Yes/No, Link), and **Required** checkboxes.
-3. **Preview Sample Data** (`Here's a preview of what we found.`)
-   - Review a small live sample of rows before running the full job.
-   - Double-click any **Source URL** cell to compare against the original web page. Optionally expand **Rename or hide output columns**, then click **Looks good, continue**.
-4. **Choose Output Destination** (`Where should your data go?`)
-   - Pick **Google Sheets**, **Excel Workbook (.xlsx)**, **CSV File (.csv)**, or **Local Database Only**.
-5. **Review & Start** (`Ready when you are.`)
-   - Check the summary and click **Start extraction**.
-   - Need a break? Click **Pause** anytime — your progress is saved to disk automatically and can be resumed even after restarting your PC.
-6. **Review Results & Open Organized Data** (`Everything is organized.`)
-   - Review validated row counts, click **Verify random sample** for an accuracy spot-check, retry any temporarily failed pages, and click **Open Google Sheets** or **Open exported file**.
+### Option A — Portable Windows Desktop Build (No Python Required)
+1. Open `dist\DataHarvestPro\DataHarvestPro.exe` (or double-click the **DataHarvest Pro** Desktop / Start Menu shortcut created by `packaging\install_windows.ps1`).
+2. *First-run Windows SmartScreen note*: Because this portable build is not signed with a commercial Extended Validation certificate, Windows may display *"Windows protected your PC"*. Click **More info** -> **Run anyway**.
+
+### Option B — Running from Python 3.12 Source
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\pip.exe install -r requirements.txt
+.\.venv\Scripts\python.exe run_desktop.py
+```
+*(Optional: run `.\.venv\Scripts\playwright.exe install chromium` only if you need to extract JavaScript-only Single-Page Applications.)*
 
 ---
 
-## 3. Where Your Files Live
+## 2. Step-by-Step User Guide
 
-By default, DataHarvest Pro stores your saved projects, checkpoints, and exported files in your personal Windows user folder:
+1. **Welcome Screen**
+   - Click **New extraction** to begin a project, **Resume extraction** if an interrupted run has saved checkpoints, or **Try interactive demo** to preview the entire workflow safely using synthetic local data.
+2. **Add Websites** (`Where should we collect your data from?`)
+   - Paste one or more public website or sitemap URLs and click **Add website**.
+   - DataHarvest Pro automatically checks accessibility and `robots.txt` policies. Restricted pages (`Access restricted`) are respected automatically and never bypassed.
+3. **Configure Columns** (`What information do you need?`)
+   - Click **14-column profile preset** to apply the exact 14-column profile schema (`Source Website`, `City`, `Profile URL`, `Name`, `Email`, `Phone Number`, `Personal Website`, `OnlyFans Link`, `OnlyFans Likes`, `Instagram Link`, `Instagram Followers`, `Other Social Links`, `Other Profile Data`, `Date Scraped`) in one click, or click **Suggest fields from page** / **Add field** to customize columns and data types (`Text`, `Social count (K/M)`, `Email`, `Phone`, `Decimal / Price`, `Whole number`, `Yes / No`, `Date`, `Web link`).
+4. **Preview Sample Data** (`Here's a preview of what we found.`)
+   - Inspect a small live sample before starting a large job. Missing or unavailable values remain cleanly empty rather than being fabricated. Double-click any **Source URL** cell to inspect the source page, then click **Looks good, continue**.
+5. **Output Destination** (`Where should your data go?`)
+   - Select **Google Sheets**, **Excel Workbook (.xlsx)**, **CSV File (.csv)**, or **Local Database Only**.
+   - If Google Sheets is selected and temporarily unreachable during final delivery, DataHarvest Pro preserves all pending records for later sync AND automatically exports local `.xlsx` and `.csv` backup files so zero records are ever lost.
+6. **Live Extraction Controls** (`We're collecting your data.`)
+   - Monitor overall processed pages, speed (`pages/sec`), estimated remaining time, per-source progress bars, successful vs. failed records, sync status, and recoverable errors.
+   - Use **Pause** and **Resume** anytime (progress is checkpointed continuously to SQLite WAL), **Retry failed tasks** to re-run recoverable failures without restarting, **Export** to save an immediate Excel/CSV snapshot of collected records, or **Cancel** to stop cleanly while keeping all validated data.
+7. **Results Review, Data Explorer & Completion**
+   - Review reconciled counts, click **Verify random sample** for an accuracy spot-check, browse/filter/export large datasets in **Data Explorer** (top-right table icon), and click **Deliver and finish**.
+
+---
+
+## 3. Local Storage Locations
+
+By default, projects, SQLite WAL checkpoints, logs, and exports are stored per-user under:
 `%LOCALAPPDATA%\DataHarvestPro\` (`C:\Users\<YourName>\AppData\Local\DataHarvestPro\exports`).

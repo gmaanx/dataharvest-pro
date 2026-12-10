@@ -10,8 +10,17 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
-FieldType = Literal["str", "int", "float", "bool", "url", "iso_date"]
-AdapterType = Literal["static_html", "paginated_html", "json_api", "js_spa"]
+FieldType = Literal["str", "int", "float", "bool", "url", "iso_date", "email", "phone", "compact_int"]
+InvalidFieldPolicy = Literal["reject_record", "nullify_field"]
+AdapterType = Literal[
+    "static_html",
+    "paginated_html",
+    "json_api",
+    "js_spa",
+    "source_alpha_directory",
+    "source_beta_api",
+    "source_gamma_hybrid",
+]
 FetcherType = Literal["httpx", "scrapy", "playwright_auto", "playwright_always"]
 ParserEngine = Literal["selectolax", "bs4"]
 PaginationMode = Literal["none", "next_selector", "json_cursor", "page_param"]
@@ -25,8 +34,10 @@ class FieldRule(BaseModel):
     name: str = Field(..., min_length=1)
     selector: str | None = None
     attribute: str | None = None
+    static_value: Any = None
     field_type: FieldType = "str"
     required: bool = False
+    on_invalid: InvalidFieldPolicy = "reject_record"
     min_value: float | None = None
     max_value: float | None = None
     pattern: str | None = None
@@ -43,7 +54,7 @@ class PaginationRule(BaseModel):
     json_next_path: str | None = None
     cursor_param: str = "cursor"
     page_param: str = "page"
-    max_pages: int = Field(default=100_000, ge=1)
+    max_pages: int = Field(default=250_000, ge=1)
 
 
 class SiteConfig(BaseModel):
@@ -54,7 +65,7 @@ class SiteConfig(BaseModel):
     site_id: str = Field(..., pattern=r"^[a-zA-Z0-9_-]+$")
     name: str = Field(..., min_length=1)
     enabled: bool = True
-    adapter_type: AdapterType = "static_html"
+    adapter_type: AdapterType | str = Field(default="static_html", min_length=1)
     fetcher_type: FetcherType = "httpx"
     parser_engine: ParserEngine = "selectolax"
     base_url: str = Field(..., min_length=4)
@@ -70,7 +81,7 @@ class SiteConfig(BaseModel):
     pagination: PaginationRule = Field(default_factory=PaginationRule)
     rate_limit_rps: float = Field(default=25.0, gt=0.0)
     max_concurrency: int = Field(default=16, ge=1, le=512)
-    request_timeout_s: float = Field(default=15.0, gt=0.5)
+    request_timeout_s: float = Field(default=15.0, gt=0.1)
     max_retries: int = Field(default=3, ge=0, le=20)
     headers: dict[str, str] = Field(default_factory=dict)
     expected_total_records: int | None = None
@@ -103,6 +114,10 @@ class SheetsSyncConfig(BaseModel):
     summary_tab_name: str = "Quality_Summary"
     sync_during_extraction: bool = False
     column_mapping: dict[str, str] = Field(default_factory=dict)
+    ordered_columns: list[str] | None = None
+    unique_key_column: str | None = None
+    include_metadata_columns: bool = True
+    quota_writes_per_minute: int = Field(default=55, ge=5, le=600)
 
 
 class PlatformConfig(BaseModel):

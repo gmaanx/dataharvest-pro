@@ -61,11 +61,14 @@ class ExtractionProgressScreen(CenteredStage):
         vm: AppViewModel,
         on_retry_resume: Callable[[], None],
         on_show_diagnostics: Callable[[str], None],
+        on_retry_failed: Callable[[], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(max_width=theme.CONTENT_MAX_WIDTH, parent=parent)
         self.vm = vm
         self._on_retry_resume = on_retry_resume
+        self._on_retry_failed = on_retry_failed
+        self._export_worker: AsyncServiceWorker | None = None
 
         self.header = ScreenHeader(
             "We're collecting your data.",
@@ -117,26 +120,39 @@ class ExtractionProgressScreen(CenteredStage):
         self.hero_card.body_layout.addLayout(bottom_cap)
         self.column_layout.addWidget(self.hero_card)
 
-        # Controls row placed directly beneath hero card so Pause/Stop never scroll off laptop screens
+        # Controls row placed directly beneath hero card so operational controls never scroll off laptop screens
         ctrl_row = QHBoxLayout()
         ctrl_row.setContentsMargins(0, 2, 0, 2)
-        ctrl_row.setSpacing(10)
+        ctrl_row.setSpacing(8)
         self.pause_resume_btn = PrimaryButton("Pause", icon_name="pause")
         self.pause_resume_btn.clicked.connect(self._toggle_pause_resume)
-        self.stop_btn = SecondaryButton("Stop", icon_name="stop")
+        self.stop_btn = SecondaryButton("Cancel", icon_name="stop")
+        self.cancel_btn = self.stop_btn
         self.stop_btn.clicked.connect(self._stop_clicked)
-        self.explore_btn = SecondaryButton("View collected rows", icon_name="sheet")
-        self.explore_btn.clicked.connect(lambda: self.vm.navigate("explorer"))
+        self.retry_failed_btn = SecondaryButton("Retry failed tasks", icon_name="refresh")
+        self.retry_failed_btn.setEnabled(False)
+        self.retry_failed_btn.clicked.connect(self._retry_failed_clicked)
+        self.export_btn = SecondaryButton("Export", icon_name="folder")
+        self.export_btn.clicked.connect(self._export_live_clicked)
         self.results_btn = SecondaryButton("Review results", icon_name="check")
         self.results_btn.setVisible(False)
         self.results_btn.clicked.connect(lambda: self.vm.navigate("results"))
 
         ctrl_row.addWidget(self.pause_resume_btn)
         ctrl_row.addWidget(self.stop_btn)
-        ctrl_row.addWidget(self.explore_btn)
+        ctrl_row.addWidget(self.retry_failed_btn)
+        ctrl_row.addWidget(self.export_btn)
         ctrl_row.addWidget(self.results_btn)
         ctrl_row.addStretch(1)
         self.column_layout.addLayout(ctrl_row)
+
+        sub_link_row = QHBoxLayout()
+        sub_link_row.setContentsMargins(0, 0, 0, 0)
+        self.explore_btn = GhostLinkButton("View collected rows in Data Explorer", icon_name="sheet")
+        self.explore_btn.clicked.connect(lambda: self.vm.navigate("explorer"))
+        sub_link_row.addWidget(self.explore_btn)
+        sub_link_row.addStretch(1)
+        self.column_layout.addLayout(sub_link_row)
 
         # Individual website progress cards container
         self.sites_box = QWidget()
@@ -177,7 +193,12 @@ class ExtractionProgressScreen(CenteredStage):
 
     def apply_snapshot(self, snap: LiveProgressSnapshot) -> None:
         self.proj_title_lbl.setText(self.vm.project_name + (" (Synthetic Demo)" if self.vm.demo_mode else ""))
-        self.validated_sub_lbl.setText(f"{snap.validated_records:,} validated unique records saved")
+        failed_total = snap.rejected_records + snap.failed_pages
+        self.validated_sub_lbl.setText(
+            f"{snap.validated_records:,} successful records · "
+            f"{failed_total:,} failed · "
+            f"{snap.recoverable_errors:,} recoverable"
+        )
         self.counter_lbl.set_value(snap.pages_processed, animate=True)
 
         if snap.estimated_total_pages and snap.estimated_total_pages > 0:
@@ -216,6 +237,9 @@ class ExtractionProgressScreen(CenteredStage):
             self.stop_btn.setEnabled(True)
             self.results_btn.setVisible(False)
 
+        self.retry_failed_btn.setEnabled(snap.failed_pages > 0 or snap.recoverable_errors > 0)
+        self.export_btn.setEnabled(snap.validated_records > 0)
+
         if self.vm.destination_type == "google_sheets":
             self.sync_detail_lbl.setText(
                 f"{snap.sheets_synced_records:,} synced · {snap.sheets_pending_records:,} queued for Google Sheets"
@@ -226,11 +250,12 @@ class ExtractionProgressScreen(CenteredStage):
             )
 
         self.details_lbl.setText(
-            f"Validated records: {snap.validated_records:,}   |   "
+            f"Successful records: {snap.validated_records:,}   |   "
             f"Duplicates skipped: {snap.duplicates_removed:,}   |   "
-            f"Excluded invalid rows: {snap.rejected_records:,}   |   "
+            f"Failed validation: {snap.rejected_records:,}   |   "
             f"Failed pages: {snap.failed_pages:,}   |   "
-            f"Access-restricted pages: {snap.policy_blocked_pages:,}"
+            f"Recoverable errors: {snap.recoverable_errors:,}   |   "
+            f"Policy-restricted: {snap.policy_blocked_pages:,}"
         )
 
         if snap.structure_warnings:
@@ -252,7 +277,8 @@ class ExtractionProgressScreen(CenteredStage):
             row = QHBoxLayout()
             n_lbl = QLabel(str(s["name"]))
             n_lbl.setFont(theme.make_font(13, QFont.Weight.Medium))
-            r_lbl = QLabel(f"{s['records']:,} records · {s['done']:,}/{max(s['done'], s['total']):,} pages")
+            fail_suffix = f" · {s['failed']:,} failed" if s.get("failed") else ""
+            r_lbl = QLabel(f"{s['records']:,} records · {s['done']:,}/{max(s['done'], s['total']):,} pages{fail_suffix}")
             r_lbl.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 12px;")
             row.addWidget(n_lbl, 1)
             row.addWidget(r_lbl, 0)
@@ -273,6 +299,32 @@ class ExtractionProgressScreen(CenteredStage):
     def _stop_clicked(self) -> None:
         self.vm.stop_active_run()
         self.vm.navigate("results")
+
+    def _retry_failed_clicked(self) -> None:
+        if self._on_retry_failed is not None:
+            self._on_retry_failed()
+
+    def _export_live_clicked(self) -> None:
+        fmt = "csv" if self.vm.destination_type == "csv" else "xlsx"
+        self.export_btn.setEnabled(False)
+        worker = AsyncServiceWorker(sync_fn=lambda: self.vm.export_live_snapshot(fmt=fmt))
+
+        def _done(res: tuple[Path, int]) -> None:
+            out_path, count = res
+            self.export_btn.setEnabled(True)
+            self.human_status_lbl.setText(f"Exported {count:,} validated records to {out_path.name}")
+
+        def _err(exc: Exception) -> None:
+            self.export_btn.setEnabled(True)
+            fe = self.vm.raise_friendly_error(exc)
+            self.alert_card.show_friendly_error(
+                fe.what_happened, fe.data_safety, fe.what_to_do_next, fe.technical_detail, fe.variant
+            )
+
+        worker.succeeded.connect(_done)
+        worker.failed.connect(_err)
+        self._export_worker = worker
+        worker.start()
 
 
 # ======================================================================

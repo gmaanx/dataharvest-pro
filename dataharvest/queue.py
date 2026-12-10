@@ -59,6 +59,7 @@ class PersistentJobQueue:
         self.max_backoff_s = max_backoff_s
         self._lock = threading.Lock()
         self._conn = self._connect()
+        self._has_url_cache = False
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
@@ -103,6 +104,9 @@ class PersistentJobQueue:
                 CREATE INDEX IF NOT EXISTS idx_job_queue_lease
                 ON job_queue (run_id, status, next_retry_at, priority, job_id);
 
+                CREATE INDEX IF NOT EXISTS idx_job_queue_pending_order
+                ON job_queue (run_id, status, priority, job_id);
+
                 CREATE INDEX IF NOT EXISTS idx_job_queue_site_status
                 ON job_queue (run_id, site_id, status);
 
@@ -114,6 +118,9 @@ class PersistentJobQueue:
                     last_fetched_at TEXT NOT NULL
                 );
                 """
+            )
+            self._has_url_cache = (
+                self._conn.execute("SELECT 1 FROM url_http_cache LIMIT 1").fetchone() is not None
             )
 
     def close(self) -> None:
@@ -139,8 +146,7 @@ class PersistentJobQueue:
 
         with self._lock, self._conn:
             cache_rows: dict[str, tuple[str | None, str | None]] = {}
-            has_cache = self._conn.execute("SELECT 1 FROM url_http_cache LIMIT 1").fetchone() is not None
-            if has_cache:
+            if self._has_url_cache:
                 for chunk_start in range(0, len(canonical_urls), 500):
                     chunk = canonical_urls[chunk_start : chunk_start + 500]
                     placeholders = ",".join("?" for _ in chunk)
@@ -152,31 +158,34 @@ class PersistentJobQueue:
                         cache_rows[r["url"]] = (r["etag"], r["last_modified"])
 
             before_changes = self._conn.total_changes
-            params = [
-                (
-                    run_id,
-                    site_id,
-                    u,
-                    "PENDING",
-                    priority,
-                    depth,
-                    cache_rows.get(u, (None, None))[0],
-                    cache_rows.get(u, (None, None))[1],
-                    meta_json,
-                    now_iso,
-                    now_iso,
+            chunk_sz = 10_000
+            for start in range(0, len(canonical_urls), chunk_sz):
+                sub = canonical_urls[start : start + chunk_sz]
+                params = [
+                    (
+                        run_id,
+                        site_id,
+                        u,
+                        "PENDING",
+                        priority,
+                        depth,
+                        cache_rows.get(u, (None, None))[0],
+                        cache_rows.get(u, (None, None))[1],
+                        meta_json,
+                        now_iso,
+                        now_iso,
+                    )
+                    for u in sub
+                ]
+                self._conn.executemany(
+                    """
+                    INSERT OR IGNORE INTO job_queue (
+                        run_id, site_id, url, status, priority, depth,
+                        etag, last_modified, metadata_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    params,
                 )
-                for u in canonical_urls
-            ]
-            self._conn.executemany(
-                """
-                INSERT OR IGNORE INTO job_queue (
-                    run_id, site_id, url, status, priority, depth,
-                    etag, last_modified, metadata_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                params,
-            )
             return self._conn.total_changes - before_changes
 
     def lease_batch(
@@ -190,30 +199,57 @@ class PersistentJobQueue:
         ts = now_ts if now_ts is not None else time.time()
         now_iso = datetime.now(UTC).isoformat()
         with self._lock, self._conn:
+            rows: list[sqlite3.Row] = []
             if site_id:
-                rows = self._conn.execute(
+                retry_rows = self._conn.execute(
                     """
                     SELECT job_id, run_id, site_id, url, depth, attempt_count, etag, last_modified, metadata_json
                     FROM job_queue
-                    WHERE run_id = ? AND site_id = ?
-                      AND (status = 'PENDING' OR (status = 'RETRY_WAIT' AND next_retry_at <= ?))
-                    ORDER BY priority ASC, job_id ASC
+                    WHERE run_id = ? AND site_id = ? AND status = 'RETRY_WAIT' AND next_retry_at <= ?
+                    ORDER BY next_retry_at ASC, priority ASC, job_id ASC
                     LIMIT ?
                     """,
                     (run_id, site_id, ts, batch_size),
                 ).fetchall()
+                rows.extend(retry_rows)
+                rem = batch_size - len(rows)
+                if rem > 0:
+                    pend_rows = self._conn.execute(
+                        """
+                        SELECT job_id, run_id, site_id, url, depth, attempt_count, etag, last_modified, metadata_json
+                        FROM job_queue
+                        WHERE run_id = ? AND site_id = ? AND status = 'PENDING'
+                        ORDER BY priority ASC, job_id ASC
+                        LIMIT ?
+                        """,
+                        (run_id, site_id, rem),
+                    ).fetchall()
+                    rows.extend(pend_rows)
             else:
-                rows = self._conn.execute(
+                retry_rows = self._conn.execute(
                     """
                     SELECT job_id, run_id, site_id, url, depth, attempt_count, etag, last_modified, metadata_json
                     FROM job_queue
-                    WHERE run_id = ?
-                      AND (status = 'PENDING' OR (status = 'RETRY_WAIT' AND next_retry_at <= ?))
-                    ORDER BY priority ASC, job_id ASC
+                    WHERE run_id = ? AND status = 'RETRY_WAIT' AND next_retry_at <= ?
+                    ORDER BY next_retry_at ASC, priority ASC, job_id ASC
                     LIMIT ?
                     """,
                     (run_id, ts, batch_size),
                 ).fetchall()
+                rows.extend(retry_rows)
+                rem = batch_size - len(rows)
+                if rem > 0:
+                    pend_rows = self._conn.execute(
+                        """
+                        SELECT job_id, run_id, site_id, url, depth, attempt_count, etag, last_modified, metadata_json
+                        FROM job_queue
+                        WHERE run_id = ? AND status = 'PENDING'
+                        ORDER BY priority ASC, job_id ASC
+                        LIMIT ?
+                        """,
+                        (run_id, rem),
+                    ).fetchall()
+                    rows.extend(pend_rows)
 
             if not rows:
                 return []
@@ -292,6 +328,7 @@ class PersistentJobQueue:
                 job_updates,
             )
             if cache_updates:
+                self._has_url_cache = True
                 self._conn.executemany(
                     """
                     INSERT INTO url_http_cache (url, site_id, etag, last_modified, last_fetched_at)

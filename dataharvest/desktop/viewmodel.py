@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from dataharvest.config import FieldRule, PaginationRule, PlatformConfig, SheetsSyncConfig, SiteConfig
 from dataharvest.quality import AuditSummary, QualityAnalyzer, QualityReport
 from dataharvest.queue import PersistentJobQueue
+from dataharvest.schema_client import CLIENT_14_COLUMNS, build_client_14col_field_rules
 from dataharvest.security import has_configured_google_credentials
 from dataharvest.services.error_translator import FriendlyError, translate_error
 from dataharvest.services.paths import (
@@ -48,6 +49,7 @@ class LiveProgressSnapshot:
     validated_records: int = 0
     duplicates_removed: int = 0
     failed_pages: int = 0
+    recoverable_errors: int = 0
     policy_blocked_pages: int = 0
     rejected_records: int = 0
     sheets_synced_records: int = 0
@@ -85,6 +87,7 @@ class AppViewModel(QObject):
         self.preview_outcome: PreviewBatchOutcome | None = None
         self.preview_approved: bool = False
         self.column_mapping: dict[str, str] = {}
+        self.use_exact_schema_columns: bool = False
 
         # Destination settings (google_sheets | csv | xlsx | sqlite)
         self.destination_type: str = str(self.user_settings.get("default_export_format") or "csv")
@@ -172,6 +175,7 @@ class AppViewModel(QObject):
         self.preview_outcome = None
         self.preview_approved = False
         self.column_mapping = {}
+        self.use_exact_schema_columns = False
         self.exported_file_path = None
         self.last_quality_report = None
         self.last_audit_summary = None
@@ -212,8 +216,33 @@ class AppViewModel(QObject):
             self.preview_approved = False
             self.state_updated.emit()
 
+    def apply_client_14col_schema_preset(self, site_index: int | None = None) -> None:
+        """Apply the exact 14-column client profile schema to the selected source (or all sources)."""
+        targets = (
+            [self.websites[site_index]]
+            if (site_index is not None and 0 <= site_index < len(self.websites))
+            else list(self.websites)
+        )
+        for entry in targets:
+            entry.site_config.fields = build_client_14col_field_rules(entry.site_config.name)
+            entry.site_config.unique_key_fields = ["Profile URL"]
+        self.use_exact_schema_columns = True
+        self.preview_approved = False
+        self.state_updated.emit()
+
+    def _effective_exact_columns(self) -> tuple[list[str] | None, bool, str | None]:
+        """Return (ordered_columns, include_metadata_columns, unique_key_column)."""
+        sites = [w.site_config for w in self.websites]
+        matches_client_14 = bool(sites) and all(
+            tuple(f.name for f in s.fields) == CLIENT_14_COLUMNS for s in sites
+        )
+        if self.use_exact_schema_columns or matches_client_14:
+            return list(CLIENT_14_COLUMNS), False, "Profile URL"
+        return None, True, None
+
     def build_platform_config(self) -> PlatformConfig:
         sites = [w.site_config for w in self.websites]
+        ordered_cols, inc_meta, ukey_col = self._effective_exact_columns()
         return PlatformConfig(
             db_path=str(self.db_path),
             log_dir=str(self.logs_dir),
@@ -226,6 +255,9 @@ class AppViewModel(QObject):
                 spreadsheet_id=self.spreadsheet_id or ("demo-simulated-spreadsheet" if self.demo_mode else "local-preview-spreadsheet"),
                 sync_during_extraction=self.sync_during_extraction,
                 column_mapping=dict(self.column_mapping),
+                ordered_columns=ordered_cols,
+                unique_key_column=ukey_col,
+                include_metadata_columns=inc_meta,
             ),
         )
 
@@ -449,6 +481,7 @@ class AppViewModel(QObject):
             validated_records=self.storage.count_records(),
             duplicates_removed=int(run_row.get("duplicates_skipped") or 0),
             failed_pages=int(run_row.get("pages_failed") or 0),
+            recoverable_errors=int(q_counts["FAILED_PERMANENT"] + q_counts["RETRY_WAIT"]),
             policy_blocked_pages=int(run_row.get("pages_policy_blocked") or 0),
             rejected_records=int(run_row.get("records_rejected") or 0),
             sheets_synced_records=synced_total,
@@ -473,20 +506,54 @@ class AppViewModel(QObject):
         )
         return self.last_quality_report
 
+    def export_live_snapshot(self, fmt: str = "xlsx") -> tuple[Path, int]:
+        """Immediately export all currently stored validated records without interrupting extraction."""
+        ordered_cols, inc_meta, _ = self._effective_exact_columns()
+        self.exports_dir.mkdir(parents=True, exist_ok=True)
+        if fmt.lower() == "csv":
+            out = self.exports_dir / f"{self.project_id}_snapshot.csv"
+            cnt = self.storage.export_csv(
+                out,
+                column_mapping=self.column_mapping or None,
+                ordered_columns=ordered_cols,
+                include_metadata=inc_meta,
+            )
+        else:
+            out = self.exports_dir / f"{self.project_id}_snapshot.xlsx"
+            cnt = self.storage.export_xlsx(
+                out,
+                column_mapping=self.column_mapping or None,
+                ordered_columns=ordered_cols,
+                include_metadata=inc_meta,
+            )
+        self.exported_file_path = out
+        return out, cnt
+
     def execute_output_delivery(self) -> str:
         """Deliver validated records to the selected output destination (Google Sheets, CSV, XLSX, or Local DB)."""
         cfg = self.build_platform_config()
         report = self.generate_current_quality_report()
+        ordered_cols, inc_meta, _ = self._effective_exact_columns()
 
         if self.destination_type == "csv":
             out = self.exports_dir / f"{self.project_id}_records.csv"
-            cnt = self.storage.export_csv(out, column_mapping=self.column_mapping or None)
+            cnt = self.storage.export_csv(
+                out,
+                column_mapping=self.column_mapping or None,
+                ordered_columns=ordered_cols,
+                include_metadata=inc_meta,
+            )
             self.exported_file_path = out
             return f"Exported {cnt:,} validated records to {out.name}"
 
         if self.destination_type == "xlsx":
             out = self.exports_dir / f"{self.project_id}_records.xlsx"
-            cnt = self.storage.export_xlsx(out, column_mapping=self.column_mapping or None)
+            cnt = self.storage.export_xlsx(
+                out,
+                column_mapping=self.column_mapping or None,
+                ordered_columns=ordered_cols,
+                include_metadata=inc_meta,
+            )
             self.exported_file_path = out
             return f"Exported {cnt:,} validated records to {out.name}"
 
@@ -501,17 +568,25 @@ class AppViewModel(QObject):
                 log_dir=str(self.logs_dir),
             )
             try:
-                sync_rep = syncer.sync_all(
+                sync_rep, fb_info = syncer.sync_all_with_fallback(
+                    fallback_dir=self.exports_dir,
                     run_id=self.active_run_id,
                     quality_summary_rows=report.to_sheets_summary_rows(),
                 )
-                self.last_sync_report = sync_rep
-                mode_note = " (Simulated Demo Workbook)" if self.demo_mode else (
-                    " (Local Preview Workbook — connect credentials for live cloud sync)" if use_emulator else ""
-                )
+                if sync_rep is not None:
+                    self.last_sync_report = sync_rep
+                    mode_note = " (Simulated Demo Workbook)" if self.demo_mode else (
+                        " (Local Preview Workbook — connect credentials for live cloud sync)" if use_emulator else ""
+                    )
+                    return (
+                        f"Synchronized {sync_rep.total_appended + sync_rep.total_updated:,} records "
+                        f"to {sync_rep.spreadsheet_id}{mode_note}"
+                    )
+                fb_xlsx = Path(fb_info["xlsx_path"])
+                self.exported_file_path = fb_xlsx
                 return (
-                    f"Synchronized {sync_rep.total_appended + sync_rep.total_updated:,} records "
-                    f"to {sync_rep.spreadsheet_id}{mode_note}"
+                    f"Google Sheets was unreachable; preserved pending sync state and saved "
+                    f"{fb_info['xlsx_rows']:,} records locally to {fb_xlsx.name}"
                 )
             finally:
                 syncer.close()

@@ -39,6 +39,8 @@ class AdaptiveDomainLimiter:
 
     async def acquire(self) -> None:
         """Wait for cooldown and token availability."""
+        if self.current_rps >= 5_000.0 and self.cooldown_until == 0.0:
+            return
         while True:
             wait_time = 0.0
             async with self._lock:
@@ -46,6 +48,8 @@ class AdaptiveDomainLimiter:
                 if now < self.cooldown_until:
                     wait_time = self.cooldown_until - now
                 else:
+                    if self.cooldown_until > 0.0:
+                        self.cooldown_until = 0.0
                     elapsed = max(0.0, now - self.last_refill)
                     burst_cap = max(1.0, min(self.current_rps, float(self.max_concurrency)))
                     self.tokens = min(burst_cap, self.tokens + elapsed * self.current_rps)
@@ -59,6 +63,8 @@ class AdaptiveDomainLimiter:
 
     async def record_success(self, latency_ms: float) -> None:
         """Additive increase back toward effective ceiling when target responds cleanly."""
+        if self.current_rps >= self.effective_ceiling_rps:
+            return
         async with self._lock:
             if latency_ms < 2500.0 and self.current_rps < self.effective_ceiling_rps:
                 step = max(0.2, self.effective_ceiling_rps * 0.05)

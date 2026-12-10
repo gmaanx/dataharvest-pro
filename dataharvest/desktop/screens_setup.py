@@ -561,10 +561,13 @@ class ConfigureExtractionScreen(CenteredStage):
         f_head = QHBoxLayout()
         f_title = QLabel("Columns to collect")
         f_title.setFont(theme.make_font(15, QFont.Weight.DemiBold))
+        self.client_preset_btn = SecondaryButton("14-column profile preset", icon_name="sheet")
+        self.client_preset_btn.clicked.connect(self._apply_client_preset)
         self.add_field_btn = SecondaryButton("Add field", icon_name="plus")
         self.add_field_btn.clicked.connect(self._add_blank_field)
         f_head.addWidget(f_title)
         f_head.addStretch(1)
+        f_head.addWidget(self.client_preset_btn)
         f_head.addWidget(self.add_field_btn)
         self.fields_card.body_layout.addLayout(f_head)
 
@@ -661,6 +664,9 @@ class ConfigureExtractionScreen(CenteredStage):
             ("Text", "str"),
             ("Decimal / Price", "float"),
             ("Whole number", "int"),
+            ("Social count (K/M)", "compact_int"),
+            ("Email", "email"),
+            ("Phone", "phone"),
             ("Yes / No", "bool"),
             ("Date", "iso_date"),
             ("Web link", "url"),
@@ -703,6 +709,16 @@ class ConfigureExtractionScreen(CenteredStage):
             row_l.addWidget(req_cb)
             row_l.addWidget(del_btn)
             self.fields_rows_layout.addWidget(row_w)
+
+    def _apply_client_preset(self) -> None:
+        self.vm.apply_client_14col_schema_preset(site_index=None)
+        self.discovery_note.setText(
+            "Applied exact 14-column profile schema (Source Website, City, Profile URL, Name, Email, Phone Number, "
+            "Personal Website, OnlyFans Link, OnlyFans Likes, Instagram Link, Instagram Followers, Other Social Links, "
+            "Other Profile Data, Date Scraped) across configured sources."
+        )
+        self.discovery_note.setVisible(True)
+        self._render_active_site_fields()
 
     def _add_blank_field(self) -> None:
         entry = self._current_entry()
